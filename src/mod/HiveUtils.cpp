@@ -1,7 +1,6 @@
 // Hive Utils adapted from BedrockTools (MIT License, Copyright (c) 2026
 // RadiantByte) - https://github.com/QYCottage/BedrockTools
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cstdint>
@@ -155,16 +154,6 @@ private:
 };
 
 DelayedAction sRequeueAction;
-std::string sCurrentGame;
-std::string sCurrentTeamColor;
-std::string sLastCopiedCode;
-std::mutex sConnectionMutex;
-std::chrono::steady_clock::time_point sConnectionRepliesUntil{};
-std::optional<std::chrono::steady_clock::time_point> sConnectionProbeAt;
-std::atomic_bool sRefreshConnection{true};
-void* sConnectionClient = nullptr;
-void* sConnectionPlayer = nullptr;
-int sDeathCount = 0;
 
 struct PendingMapVote {
     std::uint32_t            formId = 0;
@@ -175,10 +164,21 @@ struct PendingMapVote {
     std::chrono::steady_clock::time_point expires{};
 };
 
-std::mutex                    sPendingVoteMutex;
+// Hive Utils session state. The network thread (packet hooks) and the client
+// tick thread both use these fields, so every access goes through sSessionMutex.
+std::mutex                    sSessionMutex;
+std::string                   sCurrentGame;
+std::string                   sCurrentTeamColor;
+std::string                   sLastCopiedCode;
+bool                          sRefreshConnection = true;
+std::chrono::steady_clock::time_point sConnectionRepliesUntil{};
+std::optional<std::chrono::steady_clock::time_point> sConnectionProbeAt;
+void*                         sConnectionClient = nullptr;
+void*                         sConnectionPlayer = nullptr;
+int                           sDeathCount = 0;
 std::optional<PendingMapVote> sPendingVote;
 
-void resolvePendingMapVote(std::string const& game);
+void applyPendingMapVote(PendingMapVote const& pending, std::string const& game);
 void replayPendingMapVote(PendingMapVote const& pending);
 
 // ---------------------------------------------------------------------------
@@ -338,8 +338,14 @@ bool isKnownHiveGame(std::string_view value) {
 // ---------------------------------------------------------------------------
 
 void requeue(bool immediate = false) {
-    if (!client::gui::featureOn("Hive Utils") || sCurrentGame.empty() || sRefreshConnection.load()) return;
-    if (lower(sCurrentGame).find("hub") != std::string::npos) return;
+    if (!client::gui::featureOn("Hive Utils")) return;
+    std::string game;
+    {
+        std::lock_guard lock(sSessionMutex);
+        if (sCurrentGame.empty() || sRefreshConnection) return;
+        if (lower(sCurrentGame).find("hub") != std::string::npos) return;
+        game = sCurrentGame;
+    }
     ClientInstance* client = currentClient();
     void* player = client ? static_cast<void*>(client->getLocalPlayer()) : nullptr;
     if (immediate) sRequeueAction.cancel();
@@ -347,7 +353,7 @@ void requeue(bool immediate = false) {
         client,
         player,
         immediate ? 0 : hiveRequeueDelay,
-        hiveUseHub ? "/hub" : "/q " + sCurrentGame
+        hiveUseHub ? "/hub" : "/q " + game
     );
 }
 
@@ -360,45 +366,57 @@ void processPendingRequeue(ClientInstance* client) {
     }
     auto const now = std::chrono::steady_clock::now();
     void* player = client ? static_cast<void*>(client->getLocalPlayer()) : nullptr;
-    bool refresh = sRefreshConnection.exchange(false);
-    if (refresh || static_cast<void*>(client) != sConnectionClient || player != sConnectionPlayer) {
-        sConnectionClient = client;
-        sConnectionPlayer = player;
-        sRequeueAction.cancel();
-        sRequeueAction.resetCooldown();
-        sCurrentGame.clear();
-        sCurrentTeamColor.clear();
-        sLastCopiedCode.clear();
-        sDeathCount = 0;
-        sConnectionProbeAt.reset();
-        if (player) sConnectionProbeAt = now + 500ms;
-        std::lock_guard lock(sConnectionMutex);
-        sConnectionRepliesUntil = {};
-    }
-    if (sConnectionProbeAt && now >= *sConnectionProbeAt) {
-        {
-            std::lock_guard lock(sConnectionMutex);
+    bool probeDue = false;
+    {
+        std::lock_guard lock(sSessionMutex);
+        bool refresh = std::exchange(sRefreshConnection, false);
+        if (refresh || static_cast<void*>(client) != sConnectionClient || player != sConnectionPlayer) {
+            sConnectionClient = client;
+            sConnectionPlayer = player;
+            sRequeueAction.cancel();
+            sRequeueAction.resetCooldown();
+            sCurrentGame.clear();
+            sCurrentTeamColor.clear();
+            sLastCopiedCode.clear();
+            sDeathCount = 0;
+            sConnectionProbeAt.reset();
+            if (player) sConnectionProbeAt = now + 500ms;
+            sConnectionRepliesUntil = {};
+        }
+        if (sConnectionProbeAt && now >= *sConnectionProbeAt) {
+            probeDue = true;
             sConnectionRepliesUntil = now + 5s;
         }
-        if (sendCommand(client, "/connection")) {
+    }
+    if (probeDue) {
+        bool sent = sendCommand(client, "/connection");
+        std::lock_guard lock(sSessionMutex);
+        if (sent) {
             sConnectionProbeAt.reset();
         } else {
             sConnectionProbeAt = now + 500ms;
-            std::lock_guard lock(sConnectionMutex);
             sConnectionRepliesUntil = {};
         }
     }
 
     auto command = sRequeueAction.take(client, player);
-    if (command && !sCurrentGame.empty() && lower(sCurrentGame).find("hub") == std::string::npos) {
-        sendCommand(client, *command);
+    if (command) {
+        bool gameReady = false;
+        {
+            std::lock_guard lock(sSessionMutex);
+            gameReady = !sCurrentGame.empty() && lower(sCurrentGame).find("hub") == std::string::npos;
+        }
+        if (gameReady) sendCommand(client, *command);
     }
 }
 
 bool captureConnectionMessage(TextPacketPayload const& payload, std::string const& message) {
-    if (!textAuthor(payload).empty() || sRefreshConnection.load()) return false;
-    std::lock_guard lock(sConnectionMutex);
-    if (std::chrono::steady_clock::now() >= sConnectionRepliesUntil) return false;
+    if (!textAuthor(payload).empty()) return false;
+    {
+        std::lock_guard lock(sSessionMutex);
+        if (sRefreshConnection) return false;
+        if (std::chrono::steady_clock::now() >= sConnectionRepliesUntil) return false;
+    }
 
     std::optional<std::string> detectedGame;
     auto lines = split(lower(stripColorCodes(message)), '\n');
@@ -425,14 +443,22 @@ bool captureConnectionMessage(TextPacketPayload const& payload, std::string cons
     }
 
     std::string resolvedGame;
-    if (detectedGame) {
-        resolvedGame = *detectedGame;
-        if (*detectedGame != sCurrentGame) {
-            sRequeueAction.cancel();
-            sCurrentGame = std::move(*detectedGame);
+    std::optional<PendingMapVote> pending;
+    {
+        std::lock_guard lock(sSessionMutex);
+        // Re-check the reply window in the same lock that commits the result.
+        if (sRefreshConnection || std::chrono::steady_clock::now() >= sConnectionRepliesUntil) return false;
+        if (detectedGame) {
+            resolvedGame = *detectedGame;
+            if (*detectedGame != sCurrentGame) {
+                sRequeueAction.cancel();
+                sCurrentGame = std::move(*detectedGame);
+            }
         }
+        pending = std::move(sPendingVote);
+        sPendingVote.reset();
     }
-    resolvePendingMapVote(resolvedGame);
+    if (pending) applyPendingMapVote(*pending, resolvedGame);
     return true;
 }
 
@@ -448,12 +474,17 @@ bool textShouldRequeue(std::string const& text) {
         if (message == "game over!" || message == "\xC2\xBB game over!") return true;
     }
     if (hiveAutoRequeue && hiveAutoRequeueTeamElimination) {
-        if (text.length() > 27 && text.substr(12, 15) == "You are on the ") {
-            sCurrentTeamColor = text.substr(27, text.length() - 28);
+        std::string teamColor;
+        {
+            std::lock_guard lock(sSessionMutex);
+            if (text.length() > 27 && text.substr(12, 15) == "You are on the ") {
+                sCurrentTeamColor = text.substr(27, text.length() - 28);
+            }
+            teamColor = sCurrentTeamColor;
         }
-        if (!sCurrentTeamColor.empty() &&
+        if (!teamColor.empty() &&
             text.find("\xC2\xA7" "7has been \xC2\xA7" "cELIMINATED\xC2\xA7" "7!") != std::string::npos &&
-            text.find(sCurrentTeamColor) != std::string::npos) {
+            text.find(teamColor) != std::string::npos) {
             return true;
         }
     }
@@ -474,15 +505,24 @@ bool textShouldRequeue(std::string const& text) {
 }
 
 void handleDeathCounter(std::string const& text) {
-    if (lower(sCurrentGame) != "dr") return;
-    if (text == "\xC2\xA7" "a\xC2\xA7" "l\xC2\xBB \xC2\xA7" "r\xC2\xA7" "bThe game has started! Run!") sDeathCount = 0;
-    if (hiveDeathCountEnabled && text == "\xC2\xA7" "c\xC2\xA7" "l\xC2\xBB \xC2\xA7" "r\xC2\xA7" "cYou died!") {
-        ++sDeathCount;
-        if (sDeathCount >= std::max(1, hiveDeathCountLimit)) {
-            requeue();
-            sDeathCount = 0;
+    bool const started = text == "\xC2\xA7" "a\xC2\xA7" "l\xC2\xBB \xC2\xA7" "r\xC2\xA7" "bThe game has started! Run!";
+    bool const died = hiveDeathCountEnabled &&
+                      text == "\xC2\xA7" "c\xC2\xA7" "l\xC2\xBB \xC2\xA7" "r\xC2\xA7" "cYou died!";
+    if (!started && !died) return;
+    bool shouldRequeue = false;
+    {
+        std::lock_guard lock(sSessionMutex);
+        if (lower(sCurrentGame) != "dr") return;
+        if (started) sDeathCount = 0;
+        if (died) {
+            ++sDeathCount;
+            if (sDeathCount >= std::max(1, hiveDeathCountLimit)) {
+                sDeathCount = 0;
+                shouldRequeue = true;
+            }
         }
     }
+    if (shouldRequeue) requeue();
 }
 
 void handleAnnounceVote(std::string const& message) {
@@ -501,8 +541,14 @@ void handleAnnounceVote(std::string const& message) {
 }
 
 void handleMapAvoider(std::string const& message) {
-    if (!hiveMapAvoider || sCurrentGame.empty()) return;
-    auto avoided = mapsForGame(client::gui::hiveAvoidPreferencesSnapshot(), sCurrentGame);
+    if (!hiveMapAvoider) return;
+    std::string game;
+    {
+        std::lock_guard lock(sSessionMutex);
+        game = sCurrentGame;
+    }
+    if (game.empty()) return;
+    auto avoided = mapsForGame(client::gui::hiveAvoidPreferencesSnapshot(), game);
     if (avoided.empty()) return;
     std::string clean = trim(stripColorCodes(message));
     std::string cleanLower = lower(clean);
@@ -572,8 +618,12 @@ void handleCustomServerTitle(std::string const& text) {
     static constexpr std::string_view prefix = "Join Code:";
     if (clean.rfind(prefix, 0) != 0) return;
     std::string code = trim(clean.substr(prefix.size()));
-    if (code.empty() || code == sLastCopiedCode) return;
-    sLastCopiedCode = code;
+    if (code.empty()) return;
+    {
+        std::lock_guard lock(sSessionMutex);
+        if (code == sLastCopiedCode) return;
+        sLastCopiedCode = code;
+    }
     setClipboardText(hiveCopyCustomServerCodeCommand ? "/cs " + code : code);
 }
 
@@ -596,27 +646,20 @@ std::optional<int> preferredMapIndexIn(
     return std::nullopt;
 }
 
-void resolvePendingMapVote(std::string const& game) {
-    std::optional<PendingMapVote> pending;
-    {
-        std::lock_guard lock(sPendingVoteMutex);
-        if (!sPendingVote) return;
-        pending = std::move(*sPendingVote);
-        sPendingVote.reset();
-    }
+void applyPendingMapVote(PendingMapVote const& pending, std::string const& game) {
     std::optional<int> index;
     if (!game.empty()) {
         auto prefs = client::gui::hiveVotePreferencesSnapshot();
-        index      = preferredMapIndexIn(pending->normalizedMaps, mapsForGame(prefs, game));
+        index      = preferredMapIndexIn(pending.normalizedMaps, mapsForGame(prefs, game));
     }
-    if (index && sendModalResponse(pending->formId, *index)) return;
-    replayPendingMapVote(*pending);
+    if (index && sendModalResponse(pending.formId, *index)) return;
+    replayPendingMapVote(pending);
 }
 
 void expirePendingMapVote() {
     std::optional<PendingMapVote> pending;
     {
-        std::lock_guard lock(sPendingVoteMutex);
+        std::lock_guard lock(sSessionMutex);
         if (!sPendingVote || std::chrono::steady_clock::now() < sPendingVote->expires) return;
         pending = std::move(*sPendingVote);
         sPendingVote.reset();
@@ -655,13 +698,6 @@ bool handleMapVoteModal(ModalFormRequestPacket const& packet, void* handler, Net
     normalized.reserve(maps.size());
     for (auto const& map : maps) normalized.push_back(lower(trim(map)));
 
-    bool const gameReady = !sRefreshConnection.load() && !sCurrentGame.empty();
-    if (gameReady) {
-        auto prefs = client::gui::hiveVotePreferencesSnapshot();
-        auto index = preferredMapIndexIn(normalized, mapsForGame(prefs, sCurrentGame));
-        return index && sendModalResponse(payload.mFormId, *index);
-    }
-
     // After a dimension change the vote form can arrive before the /connection
     // reply. Hold the form and answer it when the reply names the game. If no
     // preferred map matches (or the reply never comes), replay the form so the
@@ -673,11 +709,23 @@ bool handleMapVoteModal(ModalFormRequestPacket const& packet, void* handler, Net
     pending.handler        = handler;
     pending.source.emplace(source);
     pending.expires        = std::chrono::steady_clock::now() + 3s;
+
+    std::string game;
+    bool gameReady = false;
     std::optional<PendingMapVote> previous;
     {
-        std::lock_guard lock(sPendingVoteMutex);
-        if (sPendingVote) previous = std::move(*sPendingVote);
-        sPendingVote = std::move(pending);
+        std::lock_guard lock(sSessionMutex);
+        game = sCurrentGame;
+        gameReady = !sRefreshConnection && !game.empty();
+        if (!gameReady) {
+            if (sPendingVote) previous = std::move(*sPendingVote);
+            sPendingVote = std::move(pending);
+        }
+    }
+    if (gameReady) {
+        auto prefs = client::gui::hiveVotePreferencesSnapshot();
+        auto index = preferredMapIndexIn(pending.normalizedMaps, mapsForGame(prefs, game));
+        return index && sendModalResponse(payload.mFormId, *index);
     }
     if (previous) replayPendingMapVote(*previous);
     return true;
@@ -770,7 +818,10 @@ void modalDetour(void* self, NetworkIdentifier const& source, ModalFormRequestPa
 void dimensionDetour(void* self, ChangeDimensionPacket const& packet) {
     sRequeueAction.cancel();
     auto const& payload = static_cast<ChangeDimensionPacketPayload const&>(packet);
-    if (payload.mDimensionId.get().mValue == 0) sRefreshConnection.store(true);
+    if (payload.mDimensionId.get().mValue == 0) {
+        std::lock_guard lock(sSessionMutex);
+        sRefreshConnection = true;
+    }
     if (sDimensionOriginal) sDimensionOriginal(self, packet);
 }
 
