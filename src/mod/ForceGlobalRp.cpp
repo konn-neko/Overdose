@@ -8,6 +8,7 @@
 #include "mc/network/packet/ResourcePacksInfoPacket.h"
 #include "mc/network/packet/ResourcePacksInfoPacketPayload.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 
@@ -57,6 +58,15 @@ LL_TYPE_INSTANCE_HOOK(
 } // namespace
 
 void registerForceGlobalRp() {
-    ForceGlobalRpInfoHook::hook();
-    ForceGlobalRpStackHook::hook();
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (ForceGlobalRpInfoHook::hook() == 0) {
+        logger.info("Force Global RP: resource pack info hook installed");
+    } else {
+        logger.warn("Force Global RP: resource pack info hook failed to install");
+    }
+    if (ForceGlobalRpStackHook::hook() == 0) {
+        logger.info("Force Global RP: resource pack stack hook installed");
+    } else {
+        logger.warn("Force Global RP: resource pack stack hook failed to install");
+    }
 }

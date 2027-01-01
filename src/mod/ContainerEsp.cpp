@@ -28,6 +28,7 @@
 #include "mc/world/level/chunk/LevelChunk.h"
 #include "mc/world/level/chunk/LevelChunkBlockActorStorage.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 struct Found {
@@ -87,7 +88,12 @@ LL_TYPE_INSTANCE_HOOK(
 #include "mod/Highlight.inl"
 
 void registerContainerEsp() {
-    EspCameraHook::hook();
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (EspCameraHook::hook() == 0) {
+        logger.info("Container ESP camera hook installed");
+    } else {
+        logger.warn("Container ESP: camera hook failed to install; Container ESP will not work");
+    }
     auto& bus = ll::event::EventBus::getInstance();
 
     // Read the block entities of nearby chunks 4 times a second, and remember

@@ -10,6 +10,7 @@
 #include "mc/deps/core/math/Vec3.h"
 #include "mc/world/actor/player/Player.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 bool fForward = false, fBack = false, fLeft = false, fRight = false, fUp = false, fDown = false;
@@ -76,5 +77,10 @@ void registerFly() {
         }
     });
 
-    FlyHook::hook();
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (FlyHook::hook() == 0) {
+        logger.info("Fly hook installed");
+    } else {
+        logger.warn("Fly: hook failed to install; Fly will not work");
+    }
 }

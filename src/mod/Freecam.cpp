@@ -10,6 +10,7 @@
 #include "mc/deps/core/math/Vec3.h"
 #include "mc/deps/renderer/Camera.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 // Freecam moves only the render camera. The player body stays where it is, and
@@ -69,7 +70,12 @@ LL_TYPE_INSTANCE_HOOK(
 } // namespace
 
 void registerFreecam() {
-    FreecamHook::hook();
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (FreecamHook::hook() == 0) {
+        logger.info("Freecam hook installed");
+    } else {
+        logger.warn("Freecam: hook failed to install; Freecam will not work");
+    }
 
     ll::event::EventBus::getInstance().emplaceListener<ll::event::KeyInputEvent>([](ll::event::KeyInputEvent& ev) {
         bool isDown = ev.isDown();

@@ -5,6 +5,7 @@
 #include "mc/deps/core/math/Vec3.h"
 #include "mc/world/actor/player/Player.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 LL_TYPE_INSTANCE_HOOK(
@@ -28,4 +29,11 @@ LL_TYPE_INSTANCE_HOOK(
 }
 } // namespace
 
-void registerSpeed() { SpeedHook::hook(); }
+void registerSpeed() {
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (SpeedHook::hook() == 0) {
+        logger.info("Speed hook installed");
+    } else {
+        logger.warn("Speed: hook failed to install; Speed will not work");
+    }
+}

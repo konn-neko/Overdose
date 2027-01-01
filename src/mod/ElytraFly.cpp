@@ -10,6 +10,7 @@
 #include "mc/deps/core/math/Vec3.h"
 #include "mc/world/actor/player/Player.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 bool eForward = false, eUp = false, eDown = false;
@@ -53,5 +54,10 @@ void registerElytraFly() {
         if (key == 16 || key == 160) eDown = ev.isDown();
     });
 
-    ElytraHook::hook();
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (ElytraHook::hook() == 0) {
+        logger.info("Elytra Fly hook installed");
+    } else {
+        logger.warn("Elytra Fly: hook failed to install; Elytra Fly will not work");
+    }
 }

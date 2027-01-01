@@ -7,6 +7,7 @@
 #include "mc/entity/components/MoveInputComponent.h"
 #include "mc/world/actor/player/Player.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 
 namespace {
 LL_TYPE_INSTANCE_HOOK(
@@ -28,4 +29,11 @@ LL_TYPE_INSTANCE_HOOK(
 }
 } // namespace
 
-void registerAutoSprint() { AutoSprintHook::hook(); }
+void registerAutoSprint() {
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (AutoSprintHook::hook() == 0) {
+        logger.info("Auto Sprint hook installed");
+    } else {
+        logger.warn("Auto Sprint: hook failed to install; Auto Sprint will not work");
+    }
+}

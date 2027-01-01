@@ -17,6 +17,7 @@
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/BlockType.h"
 #include "mod/ClickGui.h"
+#include "mod/Overdose.h"
 #include "mod/PlayerUtils.h"
 
 namespace {
@@ -66,4 +67,11 @@ LL_TYPE_INSTANCE_HOOK(
 }
 } // namespace
 
-void registerAutoTool() { AutoToolHook::hook(); }
+void registerAutoTool() {
+    auto& logger = overdose::Overdose::getInstance().getSelf().getLogger();
+    if (AutoToolHook::hook() == 0) {
+        logger.info("Auto Tool hook installed");
+    } else {
+        logger.warn("Auto Tool: hook failed to install; Auto Tool will not work");
+    }
+}
