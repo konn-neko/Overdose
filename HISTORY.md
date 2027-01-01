@@ -104,8 +104,18 @@ Not checked:
 5. Check Freecam together with Container ESP: both hook `setupCamera`; ESP is on `High`
    priority and Freecam on `Normal`, so boxes may drift while Freecam moves.
 
+## Added after the first push (2027-01-01)
+
+- `README.md`: the VM setup now installs Git, GitHub CLI, xmake and LLVM first, then
+  signs in and clones. `winget install GitHub.cli` was missing before.
+- `LICENSE` (GNU GPL v3.0) and `THIRD_PARTY_NOTICES.md` (Meteor Client GPL-3.0 credit,
+  BedrockTools MIT notice) were added.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (private; change visibility with
   `gh repo edit konn-neko/Overdose --visibility public` if wanted).
-- First push: 2027-01-01, with tag `v0.1.0` on the first complete version.
+- Branch `main`, tag `v0.1.0` on the head of `main`. The mod packer reads the version
+  from this tag.
+- The first three commits stage the files by area; only the tagged commit is a
+  complete source tree. Do not bisect or build the earlier commits.

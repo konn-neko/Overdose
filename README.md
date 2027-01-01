@@ -52,7 +52,17 @@ Settings (binds, whitelists, sliders, column positions, Kill Aura options) are s
 
 ## Building on the Windows VM
 
-Clone the repository on the Windows VM (it is private, so sign in to GitHub first):
+Install the tools first (you also need Visual Studio with the C++ tools):
+
+```powershell
+winget install Git.Git
+winget install GitHub.cli
+winget install xmake
+winget install LLVM.LLVM
+```
+
+Close PowerShell and open a new one, so the new tools are on the PATH. Then sign in
+to GitHub and clone the repository (it is private):
 
 ```powershell
 gh auth login
@@ -60,15 +70,7 @@ gh repo clone konn-neko/Overdose
 cd Overdose
 ```
 
-Or use `git clone https://github.com/konn-neko/Overdose.git`.
-
-You need: Visual Studio with the C++ tools, **LLVM** (`clang-cl`), **xmake**, and **Git**.
-
-```powershell
-winget install xmake
-winget install LLVM.LLVM
-winget install Git.Git
-```
+Or use `git clone https://github.com/konn-neko/Overdose.git` with your Git sign-in.
 
 In the repository folder (the one with `xmake.lua`), run:
 
@@ -79,7 +81,7 @@ xmake -y
 ```
 
 The mod packer takes the mod version from Git. The repository has the tag `v0.1.0` on
-the first complete version. Tag new releases the same way (`git tag v0.1.1`). If you
+the head of `main`. Tag new releases the same way (`git tag v0.1.1`). If you
 got the code as a ZIP file with no `.git` folder, run `git init`, `git add .`,
 `git commit -m "Initial commit"` and `git tag v0.1.0` first.
 
@@ -130,3 +132,10 @@ src/mod/
 - Auto Sprint's sprint-input approach and the Fullbright gamma idea are adapted from
   BedrockTools (MIT License, Copyright (c) 2026 RadiantByte) -
   https://github.com/QYCottage/BedrockTools
+
+See `THIRD_PARTY_NOTICES.md` for the full notices.
+
+## License
+
+Overdose is licensed under the GNU General Public License v3.0 - see `LICENSE`.
+Third-party credits and notices are in `THIRD_PARTY_NOTICES.md`.
