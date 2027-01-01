@@ -1,0 +1,1007 @@
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ll/api/event/EventBus.h"
+#include "ll/api/event/input/KeyInputEvent.h"
+#include "ll/api/event/input/MouseInputEvent.h"
+#include "ll/api/event/render/UIRenderEvent.h"
+#include "ll/api/event/world/ClientLevelTickEvent.h"
+#include "ll/api/mod/NativeMod.h"
+#include "ll/api/service/TargetedBedrock.h"
+#include "mc/client/game/ClientInstance.h"
+#include "mc/client/gui/CaretMeasureData.h"
+#include "mc/client/gui/Font.h"
+#include "mc/client/gui/FontHandle.h"
+#include "mc/client/gui/GuiData.h"
+#include "mc/client/gui/TextAlignment.h"
+#include "mc/client/gui/TextMeasureData.h"
+#include "mc/client/gui/screens/ScreenView.h"
+#include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
+#include "mc/deps/core/math/Color.h"
+#include "mc/deps/input/RectangleArea.h"
+#include "mod/ClickGui.h"
+
+namespace client::gui {
+namespace {
+
+constexpr float H  = 12.0f;  // row height
+constexpr float PW = 88.0f;  // column width
+constexpr float SW = 140.0f; // search box width
+constexpr float WW = 280.0f; // module window width
+
+constexpr mce::Color purple(0.50f, 0.20f, 0.80f, 1.0f);
+constexpr mce::Color purpleDark(0.30f, 0.12f, 0.50f, 1.0f);
+constexpr mce::Color dark(0.08f, 0.08f, 0.10f, 0.92f);
+constexpr mce::Color dark2(0.14f, 0.14f, 0.17f, 0.95f);
+constexpr mce::Color white(1.0f, 1.0f, 1.0f, 1.0f);
+constexpr mce::Color gray(0.65f, 0.65f, 0.70f, 1.0f);
+constexpr mce::Color green(0.30f, 0.90f, 0.30f, 1.0f);
+constexpr mce::Color red(1.0f, 0.20f, 0.20f, 1.0f);
+constexpr mce::Color black(0.0f, 0.0f, 0.0f, 1.0f);
+
+struct Feature {
+    std::string name;
+    bool        on   = false;
+    int         bind = 0;
+};
+
+struct Panel {
+    std::string          title;
+    float                x;
+    float                y;
+    bool                 closed = false;
+    std::vector<Feature> features;
+};
+
+std::vector<Panel> panels = {
+    {"Player",    8.0f,  24.0f, false, {{"Auto Tool"}}},
+    {"Movement", 100.0f, 24.0f, false, {{"Auto Sprint"}, {"Elytra Fly"}}},
+    {"Render",   192.0f, 24.0f, false, {{"Container ESP"}, {"Freecam"}, {"Fullbright"}}},
+    {"Combat",   284.0f, 24.0f, false, {{"Kill Aura"}}},
+};
+
+// Menu state
+bool        menuOpen = false;
+float       mouseX = 0.0f, mouseY = 0.0f;
+float       screenW = 0.0f, screenH = 0.0f;
+bool        leftDown = false;
+std::string currentScreen;
+
+int   dragPanel = -1;
+float dragOffX = 0.0f, dragOffY = 0.0f;
+bool  draggingSearch = false;
+float searchOffX = 0.0f, searchOffY = 0.0f;
+
+float       searchX = 160.0f, searchY = 8.0f;
+std::string searchText;
+
+Feature* selected    = nullptr;
+bool     waitingBind = false;
+int      picking     = 0; // 0 = module window, 1 = storage block picker, 2 = entity picker
+int      scroll      = 0;
+
+float* sliderValue = nullptr;
+int*   sliderInt   = nullptr;
+float  sliderMin = 0.0f, sliderMax = 1.0f;
+int    sliderMinInt = 0, sliderMaxInt = 1;
+
+float WX = 0.0f, WY = 0.0f;
+
+// ---------------------------------------------------------------------------
+// Small string helpers
+// ---------------------------------------------------------------------------
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string stripNs(std::string s) {
+    if (s.starts_with("minecraft:")) s = s.substr(10);
+    return s;
+}
+
+std::string niceName(std::string s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '_') s[i] = ' ';
+        else if (i == 0 || s[i - 1] == ' ') s[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i])));
+    }
+    return s;
+}
+
+std::string typeLabel(std::string s) {
+    std::replace(s.begin(), s.end(), '_', ' ');
+    if (s.ends_with("shulker box")) s.replace(s.size() - 11, 11, "shulker");
+    return s;
+}
+
+std::string fmt2(float v) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+    return buf;
+}
+
+std::string keyName(int k) {
+    if (k == 0) return "none";
+    if (k >= 112 && k <= 123) return "F" + std::to_string(k - 111);
+    if ((k >= '0' && k <= '9') || (k >= 'A' && k <= 'Z')) return std::string(1, static_cast<char>(k));
+    return "key " + std::to_string(k);
+}
+
+// ---------------------------------------------------------------------------
+// Module lookup
+// ---------------------------------------------------------------------------
+
+Feature* findFeature(std::string const& name) {
+    for (auto& p : panels)
+        for (auto& f : p.features)
+            if (f.name == name) return &f;
+    return nullptr;
+}
+
+bool isOn(std::string const& name) {
+    Feature* f = findFeature(name);
+    return f && f->on;
+}
+
+bool matches(Feature const& f) {
+    if (searchText.empty()) return true;
+    return lower(f.name).find(lower(searchText)) != std::string::npos;
+}
+
+std::vector<Feature*> visibleFeatures(Panel& p) {
+    std::vector<Feature*> out;
+    bool                  searching = !searchText.empty();
+    if (p.closed && !searching) return out;
+    for (auto& f : p.features)
+        if (matches(f)) out.push_back(&f);
+    return out;
+}
+
+bool panelVisible(Panel& p) {
+    if (searchText.empty()) return true;
+    return !visibleFeatures(p).empty();
+}
+
+// ---------------------------------------------------------------------------
+// Saving and loading settings
+// ---------------------------------------------------------------------------
+
+std::filesystem::path settingsFile() {
+    // Kept in the mods folder itself, so replacing the Overdose folder does not erase it.
+    return ll::mod::NativeMod::current()->getModDir().parent_path() / "Overdose-settings.txt";
+}
+
+std::string settingsText() {
+    std::ostringstream out;
+    out << "fill " << espFill << "\nline " << espLine << "\nspeed " << freecamSpeed << "\n";
+    out << "elytra " << elytraSpeed << "\n";
+    out << "kaRange " << killAuraRange << "\nkaDelay " << killAuraDelay << "\nkaMax " << killAuraMaxTargets << "\n";
+    out << "kaSwitch " << killAuraAutoSwitch << "\nkaBabies " << killAuraIgnoreBabies << "\nkaNamed "
+        << killAuraIgnoreNamed << "\nkaTamed " << killAuraIgnoreTamed << "\n";
+    out << "search " << searchX << " " << searchY << "\n";
+    for (auto& type : espWhitelist) out << "esp " << type << "\n";
+    out << "mobs\n";
+    for (auto& mob : killAuraMobs) out << "mob " << mob << "\n";
+    out << "mobsreset\n";
+    for (auto& p : panels) {
+        out << "panel " << p.x << " " << p.y << " " << (p.closed ? 1 : 0) << " " << p.title << "\n";
+        for (auto& f : p.features)
+            if (f.bind) out << "bind " << f.bind << " " << f.name << "\n";
+    }
+    return out.str();
+}
+
+std::string lastSaved;
+
+void saveIfChanged() {
+    std::string now = settingsText();
+    if (now == lastSaved) return;
+    std::ofstream file(settingsFile());
+    if (file << now) lastSaved = now;
+}
+
+void loadSettings() {
+    std::ifstream file(settingsFile());
+    if (!file) return;
+    espWhitelist.clear();
+    killAuraMobs.clear();
+    std::string row;
+    while (std::getline(file, row)) {
+        std::istringstream in(row);
+        std::string        kind;
+        in >> kind;
+        if (kind.empty()) continue;
+        if (kind == "fill") in >> espFill;
+        else if (kind == "line") in >> espLine;
+        else if (kind == "speed") in >> freecamSpeed;
+        else if (kind == "elytra") in >> elytraSpeed;
+        else if (kind == "kaRange") in >> killAuraRange;
+        else if (kind == "kaDelay") in >> killAuraDelay;
+        else if (kind == "kaMax") in >> killAuraMaxTargets;
+        else if (kind == "kaSwitch") in >> killAuraAutoSwitch;
+        else if (kind == "kaBabies") in >> killAuraIgnoreBabies;
+        else if (kind == "kaNamed") in >> killAuraIgnoreNamed;
+        else if (kind == "kaTamed") in >> killAuraIgnoreTamed;
+        else if (kind == "search") in >> searchX >> searchY;
+        else if (kind == "esp") {
+            std::string name;
+            if (in >> name) espWhitelist.insert(name);
+        } else if (kind == "mob") {
+            std::string name;
+            if (in >> name) killAuraMobs.insert(name);
+        } else if (kind == "mobsreset") {
+            // End marker of the saved entity list.
+        } else if (kind == "panel") {
+            float       x, y;
+            int         closed = 0;
+            std::string name;
+            if (!(in >> x >> y >> closed >> name)) continue;
+            for (auto& p : panels)
+                if (p.title == name) p.x = x, p.y = y, p.closed = closed != 0;
+        } else if (kind == "bind") {
+            int         key;
+            std::string name;
+            if (!(in >> key) || !std::getline(in >> std::ws, name)) continue;
+            if (Feature* f = findFeature(name)) f->bind = key;
+        }
+    }
+    lastSaved = settingsText();
+}
+
+// ---------------------------------------------------------------------------
+// Layout and small state helpers
+// ---------------------------------------------------------------------------
+
+void windowLayout() {
+    WX = (screenW - WW) * 0.5f;
+    WY = std::max(24.0f, (screenH - 340.0f) * 0.5f);
+}
+
+void applySlider(float mx) {
+    float t = std::clamp((mx - (WX + 6.0f)) / (WW - 12.0f), 0.0f, 1.0f);
+    if (sliderValue) *sliderValue = sliderMin + t * (sliderMax - sliderMin);
+    else if (sliderInt) *sliderInt = sliderMinInt + static_cast<int>(std::lround(t * float(sliderMaxInt - sliderMinInt)));
+}
+
+void typeChar(int key) {
+    if (key == 0x08) {
+        if (!searchText.empty()) searchText.pop_back();
+        return;
+    }
+    bool ok = (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') || key == ' ' || key == '-';
+    if (ok && searchText.size() < 24) searchText.push_back(static_cast<char>(key));
+}
+
+void closeMenu() {
+    saveIfChanged();
+    menuOpen       = false;
+    selected       = nullptr;
+    picking        = 0;
+    scroll         = 0;
+    waitingBind    = false;
+    dragPanel      = -1;
+    draggingSearch = false;
+    leftDown       = false;
+    sliderValue    = nullptr;
+    sliderInt      = nullptr;
+    searchText.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Module window rows and pickers
+// ---------------------------------------------------------------------------
+
+enum class Kind {
+    Divider,
+    Slider,
+    IntSlider,
+    Checkbox,
+    Button,
+    Bind,
+    Search,
+    AllNone,
+    Block,
+    Category,
+    Mob,
+    Back,
+};
+
+struct Row {
+    Kind        kind = Kind::Divider;
+    std::string text;
+    std::string key;
+    float*      value    = nullptr;
+    float       min      = 0.0f;
+    float       max      = 0.0f;
+    int*        intValue = nullptr;
+    int         minInt   = 0;
+    int         maxInt   = 0;
+    bool*       flag     = nullptr;
+};
+
+Row dividerRow(std::string text) {
+    Row r;
+    r.kind = Kind::Divider;
+    r.text = std::move(text);
+    return r;
+}
+Row sliderRow(std::string text, float* value, float min, float max) {
+    Row r;
+    r.kind  = Kind::Slider;
+    r.text  = std::move(text);
+    r.value = value;
+    r.min   = min;
+    r.max   = max;
+    return r;
+}
+Row intSliderRow(std::string text, int* value, int min, int max) {
+    Row r;
+    r.kind     = Kind::IntSlider;
+    r.text     = std::move(text);
+    r.intValue = value;
+    r.minInt   = min;
+    r.maxInt   = max;
+    return r;
+}
+Row checkRow(std::string text, bool* flag) {
+    Row r;
+    r.kind = Kind::Checkbox;
+    r.text = std::move(text);
+    r.flag = flag;
+    return r;
+}
+Row buttonRow(std::string text) {
+    Row r;
+    r.kind = Kind::Button;
+    r.text = std::move(text);
+    return r;
+}
+Row bindRow() {
+    Row r;
+    r.kind = Kind::Bind;
+    return r;
+}
+Row searchRow() {
+    Row r;
+    r.kind = Kind::Search;
+    return r;
+}
+Row allNoneRow() {
+    Row r;
+    r.kind = Kind::AllNone;
+    return r;
+}
+Row blockRow(std::string key) {
+    Row r;
+    r.kind = Kind::Block;
+    r.key = r.text = std::move(key);
+    return r;
+}
+Row mobRow(std::string key) {
+    Row r;
+    r.kind = Kind::Mob;
+    r.key = r.text = std::move(key);
+    return r;
+}
+Row categoryRow(std::string title) {
+    Row r;
+    r.kind = Kind::Category;
+    r.key = r.text = std::move(title);
+    return r;
+}
+Row backRow() {
+    Row r;
+    r.kind = Kind::Back;
+    return r;
+}
+
+std::vector<std::string> const types = {
+    "barrel",      "blast_furnace", "brewing_stand", "campfire",  "chest",  "chiseled_bookshelf",
+    "copper_chest", "crafter",       "dispenser",     "decorated_pot", "dropper", "ender_chest",
+    "furnace",     "hopper",         "shulker_box",   "smoker",    "trapped_chest"};
+
+std::vector<std::string> shownTypes() {
+    std::vector<std::string> out;
+    std::string              q = lower(searchText);
+    for (auto& t : types)
+        if (q.empty() || lower(typeLabel(t)).find(q) != std::string::npos) out.push_back(t);
+    return out;
+}
+
+struct MobGroup {
+    std::string              title;
+    std::vector<std::string> mobs;
+};
+
+std::vector<MobGroup> const mobGroups = {
+    {"Hostile",
+     {"minecraft:zombie", "minecraft:husk", "minecraft:drowned", "minecraft:skeleton", "minecraft:stray",
+      "minecraft:bogged", "minecraft:creeper", "minecraft:spider", "minecraft:cave_spider", "minecraft:witch",
+      "minecraft:slime", "minecraft:magma_cube", "minecraft:blaze", "minecraft:ghast", "minecraft:phantom",
+      "minecraft:silverfish", "minecraft:endermite", "minecraft:guardian", "minecraft:shulker", "minecraft:pillager",
+      "minecraft:vindicator", "minecraft:evocation_illager", "minecraft:ravager", "minecraft:vex",
+      "minecraft:wither_skeleton", "minecraft:piglin_brute", "minecraft:breeze", "minecraft:creaking"}},
+    {"Neutral",
+     {"minecraft:enderman", "minecraft:piglin", "minecraft:zombified_piglin", "minecraft:hoglin", "minecraft:zoglin",
+      "minecraft:bee", "minecraft:wolf", "minecraft:iron_golem", "minecraft:polar_bear", "minecraft:llama",
+      "minecraft:trader_llama", "minecraft:panda", "minecraft:goat", "minecraft:dolphin"}},
+    {"Passive",
+     {"minecraft:cow", "minecraft:mooshroom", "minecraft:pig", "minecraft:sheep", "minecraft:chicken",
+      "minecraft:rabbit", "minecraft:horse", "minecraft:donkey", "minecraft:mule", "minecraft:cat", "minecraft:ocelot",
+      "minecraft:fox", "minecraft:parrot", "minecraft:bat", "minecraft:squid", "minecraft:glow_squid",
+      "minecraft:cod", "minecraft:salmon", "minecraft:tropical_fish", "minecraft:pufferfish", "minecraft:turtle",
+      "minecraft:axolotl", "minecraft:frog", "minecraft:tadpole", "minecraft:camel", "minecraft:sniffer",
+      "minecraft:armadillo", "minecraft:allay", "minecraft:villager", "minecraft:wandering_trader",
+      "minecraft:snow_golem", "minecraft:strider"}},
+    {"Boss", {"minecraft:wither", "minecraft:ender_dragon", "minecraft:warden", "minecraft:elder_guardian"}},
+};
+
+std::vector<Row> mobRows() {
+    std::vector<Row> out;
+    std::string      q = lower(searchText);
+    for (auto& group : mobGroups) {
+        std::vector<std::string> hits;
+        for (auto& id : group.mobs)
+            if (q.empty() || lower(niceName(stripNs(id))).find(q) != std::string::npos) hits.push_back(id);
+        if (hits.empty()) continue;
+        out.push_back(categoryRow(group.title));
+        for (auto& id : hits) out.push_back(mobRow(id));
+    }
+    return out;
+}
+
+std::vector<Row> buildRows(Feature* f) {
+    std::vector<Row> rows;
+    windowLayout();
+    if (!f) return rows;
+    if (picking == 1) {
+        auto list = shownTypes();
+        int  room = std::max(4, static_cast<int>((screenH - WY - H - 8) / H) - 3);
+        scroll    = std::clamp(scroll, 0, std::max(0, static_cast<int>(list.size()) - room));
+        rows.push_back(searchRow());
+        rows.push_back(allNoneRow());
+        for (int i = scroll; i < scroll + room && i < static_cast<int>(list.size()); i++)
+            rows.push_back(blockRow(list[i]));
+        rows.push_back(backRow());
+        return rows;
+    }
+    if (picking == 2) {
+        auto list = mobRows();
+        int  room = std::max(4, static_cast<int>((screenH - WY - H - 8) / H) - 3);
+        scroll    = std::clamp(scroll, 0, std::max(0, static_cast<int>(list.size()) - room));
+        rows.push_back(searchRow());
+        rows.push_back(allNoneRow());
+        for (int i = scroll; i < scroll + room && i < static_cast<int>(list.size()); i++)
+            rows.push_back(list[i]);
+        rows.push_back(backRow());
+        return rows;
+    }
+    if (f->name == "Container ESP") {
+        rows.push_back(sliderRow("Fill Opacity", &espFill, 0.0f, 1.0f));
+        rows.push_back(sliderRow("Line Strength", &espLine, 0.0f, 1.0f));
+        rows.push_back(buttonRow("Select Storage Blocks"));
+    } else if (f->name == "Freecam") {
+        rows.push_back(sliderRow("Speed", &freecamSpeed, 0.2f, 5.0f));
+    } else if (f->name == "Elytra Fly") {
+        rows.push_back(sliderRow("Speed", &elytraSpeed, 0.2f, 2.5f));
+    } else if (f->name == "Kill Aura") {
+        rows.push_back(buttonRow("Select Entities"));
+        rows.push_back(intSliderRow("Max Targets", &killAuraMaxTargets, 1, 8));
+        rows.push_back(sliderRow("Range", &killAuraRange, 2.0f, 8.0f));
+        rows.push_back(intSliderRow("Hit Delay", &killAuraDelay, 1, 40));
+        rows.push_back(checkRow("Auto Switch", &killAuraAutoSwitch));
+        rows.push_back(checkRow("Ignore Babies", &killAuraIgnoreBabies));
+        rows.push_back(checkRow("Ignore Named", &killAuraIgnoreNamed));
+        rows.push_back(checkRow("Ignore Tamed", &killAuraIgnoreTamed));
+    }
+    rows.push_back(dividerRow("Bind"));
+    rows.push_back(bindRow());
+    rows.push_back(dividerRow("Active"));
+    rows.push_back(checkRow("Enabled", &f->on));
+    return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Click handling
+// ---------------------------------------------------------------------------
+
+void mainClick(float mx, float my, bool right) {
+    if (mx >= searchX && mx < searchX + SW && my >= searchY && my < searchY + H) {
+        if (!right) {
+            draggingSearch = true;
+            searchOffX     = mx - searchX;
+            searchOffY     = my - searchY;
+        }
+        return;
+    }
+    for (auto& p : panels) {
+        if (!panelVisible(p)) continue;
+        if (mx >= p.x && mx < p.x + PW && my >= p.y && my < p.y + H) {
+            if (right) {
+                p.closed = !p.closed;
+            } else {
+                dragPanel = static_cast<int>(&p - panels.data());
+                dragOffX  = mx - p.x;
+                dragOffY  = my - p.y;
+            }
+            return;
+        }
+        if (p.closed && searchText.empty()) continue;
+        float y = p.y + H;
+        for (auto& f : p.features) {
+            if (!matches(f)) continue;
+            if (mx >= p.x && mx < p.x + PW && my >= y && my < y + H) {
+                if (right) {
+                    selected    = &f;
+                    picking     = 0;
+                    scroll      = 0;
+                    searchText.clear();
+                    waitingBind = false;
+                } else {
+                    f.on = !f.on;
+                }
+                return;
+            }
+            y += H;
+        }
+    }
+}
+
+void moduleClick(float mx, float my) {
+    if (!selected) return;
+    windowLayout();
+    if (mx < WX || mx >= WX + WW || my < WY) return;
+    if (my < WY + H) {
+        if (mx >= WX + WW - 22.0f) { // close button
+            selected    = nullptr;
+            picking     = 0;
+            scroll      = 0;
+            searchText.clear();
+            waitingBind = false;
+        }
+        return;
+    }
+    auto rows = buildRows(selected);
+    int  idx  = static_cast<int>((my - (WY + H)) / H);
+    if (idx < 0 || idx >= static_cast<int>(rows.size())) return;
+    Row const& r = rows[idx];
+    switch (r.kind) {
+    case Kind::Slider:
+        if (r.value) {
+            sliderValue = r.value;
+            sliderInt   = nullptr;
+            sliderMin   = r.min;
+            sliderMax   = r.max;
+            applySlider(mx);
+        }
+        break;
+    case Kind::IntSlider:
+        if (r.intValue) {
+            sliderInt    = r.intValue;
+            sliderValue  = nullptr;
+            sliderMinInt = r.minInt;
+            sliderMaxInt = r.maxInt;
+            applySlider(mx);
+        }
+        break;
+    case Kind::Checkbox:
+        if (r.flag) *r.flag = !*r.flag;
+        break;
+    case Kind::Bind:
+        waitingBind = true;
+        break;
+    case Kind::Button:
+        if (r.text == "Select Storage Blocks") {
+            picking = 1;
+            scroll  = 0;
+            searchText.clear();
+        } else if (r.text == "Select Entities") {
+            picking = 2;
+            scroll  = 0;
+            searchText.clear();
+        }
+        break;
+    case Kind::AllNone:
+        if (picking == 1) {
+            if (mx < WX + WW * 0.5f) espWhitelist.insert(types.begin(), types.end());
+            else espWhitelist.clear();
+        } else if (picking == 2) {
+            if (mx < WX + WW * 0.5f) {
+                for (auto& g : mobGroups)
+                    for (auto& id : g.mobs) killAuraMobs.insert(id);
+            } else {
+                killAuraMobs.clear();
+            }
+        }
+        break;
+    case Kind::Block:
+        if (!espWhitelist.erase(r.key)) espWhitelist.insert(r.key);
+        break;
+    case Kind::Mob:
+        if (!killAuraMobs.erase(r.key)) killAuraMobs.insert(r.key);
+        break;
+    case Kind::Category: {
+        bool all = true;
+        for (auto& g : mobGroups)
+            if (g.title == r.key)
+                for (auto& id : g.mobs)
+                    if (!killAuraMobs.count(id)) all = false;
+        for (auto& g : mobGroups)
+            if (g.title == r.key)
+                for (auto& id : g.mobs) {
+                    if (all) killAuraMobs.erase(id);
+                    else killAuraMobs.insert(id);
+                }
+        break;
+    }
+    case Kind::Back:
+        picking = 0;
+        scroll  = 0;
+        searchText.clear();
+        break;
+    case Kind::Search:
+    case Kind::Divider:
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+void bar(MinecraftUIRenderContext& ctx, float x, float y, float w, float h, mce::Color color, float alpha = 1.0f) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    RectangleArea r;
+    r._x0 = x;
+    r._x1 = x + w;
+    r._y0 = y;
+    r._y1 = y + h;
+    ctx.fillRectangle(r, color, alpha);
+}
+
+void text(
+    MinecraftUIRenderContext& ctx,
+    Font&                     font,
+    float                     x,
+    float                     y,
+    float                     w,
+    std::string const&        str,
+    mce::Color                color,
+    ui::TextAlignment         align = ui::TextAlignment::Left
+) {
+    RectangleArea rect;
+    rect._x0 = x;
+    rect._x1 = x + w;
+    rect._y0 = y;
+    rect._y1 = y + H;
+    TextMeasureData measure{1.0f, 0.0f, false, false, false, align};
+    CaretMeasureData caret{0, false};
+    ctx.drawText(font, rect, std::string(str), color, 1.0f, align, measure, caret);
+}
+
+void plusMinus(MinecraftUIRenderContext& ctx, float y, bool on) {
+    bar(ctx, WX + WW - 24.0f, y + 1.0f, H - 2.0f, H - 2.0f, black);
+    mce::Color sign = on ? red : green;
+    bar(ctx, WX + WW - 21.0f, y + 5.5f, H - 8.0f, 2.0f, sign);
+    if (!on) bar(ctx, WX + WW - 19.5f, y + 4.0f, 2.0f, H - 8.0f, sign);
+}
+
+void drawRow(MinecraftUIRenderContext& ctx, Font& font, Row const& r, float y) {
+    switch (r.kind) {
+    case Kind::Divider:
+        bar(ctx, WX, y, WW, H, dark2);
+        text(ctx, font, WX + 8.0f, y, WW - 16.0f, r.text, gray, ui::TextAlignment::Left);
+        break;
+    case Kind::Slider: {
+        bar(ctx, WX, y, WW, H, dark);
+        float t = (r.value && r.max > r.min) ? std::clamp((*r.value - r.min) / (r.max - r.min), 0.0f, 1.0f) : 0.0f;
+        if (t > 0.0f) bar(ctx, WX, y, WW * t, H, purpleDark);
+        text(ctx, font, WX, y, WW, r.text + ": " + fmt2(r.value ? *r.value : 0.0f), white, ui::TextAlignment::Center);
+        break;
+    }
+    case Kind::IntSlider: {
+        bar(ctx, WX, y, WW, H, dark);
+        float t = (r.intValue && r.maxInt > r.minInt)
+                    ? std::clamp(float(*r.intValue - r.minInt) / float(r.maxInt - r.minInt), 0.0f, 1.0f)
+                    : 0.0f;
+        if (t > 0.0f) bar(ctx, WX, y, WW * t, H, purpleDark);
+        text(
+            ctx, font, WX, y, WW, r.text + ": " + std::to_string(r.intValue ? *r.intValue : 0), white,
+            ui::TextAlignment::Center
+        );
+        break;
+    }
+    case Kind::Checkbox:
+        bar(ctx, WX, y, WW, H, dark);
+        text(ctx, font, WX + 8.0f, y, WW - 34.0f, r.text, white, ui::TextAlignment::Left);
+        bar(ctx, WX + WW - 20.0f, y + 2.0f, H - 4.0f, H - 4.0f, black);
+        if (r.flag && *r.flag) bar(ctx, WX + WW - 18.0f, y + 4.0f, H - 8.0f, H - 8.0f, purple);
+        break;
+    case Kind::Button:
+        bar(ctx, WX, y, WW, H, purpleDark);
+        text(ctx, font, WX, y, WW, r.text, white, ui::TextAlignment::Center);
+        break;
+    case Kind::Bind:
+        bar(ctx, WX, y, WW, H, dark);
+        text(
+            ctx, font, WX + 8.0f, y, WW - 16.0f,
+            "Bind: " + (waitingBind ? std::string("press a key...") : keyName(selected ? selected->bind : 0)), white,
+            ui::TextAlignment::Left
+        );
+        break;
+    case Kind::Search:
+        bar(ctx, WX, y, WW, H, dark2);
+        text(ctx, font, WX + 8.0f, y, WW - 16.0f, "Search: " + searchText + "_", white, ui::TextAlignment::Left);
+        break;
+    case Kind::AllNone:
+        bar(ctx, WX, y, WW * 0.5f, H, dark);
+        bar(ctx, WX + WW * 0.5f, y, WW * 0.5f, H, dark);
+        text(ctx, font, WX, y, WW * 0.5f, "[ All ]", white, ui::TextAlignment::Center);
+        text(ctx, font, WX + WW * 0.5f, y, WW * 0.5f, "[ None ]", white, ui::TextAlignment::Center);
+        break;
+    case Kind::Block:
+        bar(ctx, WX, y, WW, H, dark);
+        text(ctx, font, WX + 10.0f, y, WW - 40.0f, niceName(r.key), white, ui::TextAlignment::Left);
+        plusMinus(ctx, y, espWhitelist.count(r.key) > 0);
+        break;
+    case Kind::Mob:
+        bar(ctx, WX, y, WW, H, dark);
+        text(ctx, font, WX + 10.0f, y, WW - 34.0f, niceName(stripNs(r.key)), white, ui::TextAlignment::Left);
+        bar(ctx, WX + WW - 20.0f, y + 2.0f, H - 4.0f, H - 4.0f, black);
+        if (killAuraMobs.count(r.key) > 0) bar(ctx, WX + WW - 18.0f, y + 4.0f, H - 8.0f, H - 8.0f, purple);
+        break;
+    case Kind::Category: {
+        bar(ctx, WX, y, WW, H, purpleDark);
+        text(ctx, font, WX + 10.0f, y, WW - 40.0f, r.text, white, ui::TextAlignment::Left);
+        bool all = true, any = false;
+        for (auto& g : mobGroups)
+            if (g.title == r.key)
+                for (auto& id : g.mobs) {
+                    bool on = killAuraMobs.count(id) > 0;
+                    all     = all && on;
+                    any     = any || on;
+                }
+        bar(ctx, WX + WW - 24.0f, y + 1.0f, H - 2.0f, H - 2.0f, black);
+        if (all) bar(ctx, WX + WW - 21.0f, y + 4.0f, H - 8.0f, H - 8.0f, purple);
+        else if (any) bar(ctx, WX + WW - 19.5f, y + 5.5f, H - 5.0f, 2.0f, gray);
+        break;
+    }
+    case Kind::Back:
+        bar(ctx, WX, y, WW, H, purpleDark);
+        text(ctx, font, WX, y, WW, "[ Back ]", white, ui::TextAlignment::Center);
+        break;
+    }
+}
+
+void drawMain(MinecraftUIRenderContext& ctx, Font& font) {
+    bool searching = !searchText.empty();
+    for (auto& p : panels) {
+        auto visible = visibleFeatures(p);
+        if (searching && visible.empty()) continue;
+        bar(ctx, p.x, p.y, PW, H, purple);
+        text(ctx, font, p.x, p.y, PW - 12.0f, p.title, white, ui::TextAlignment::Center);
+        text(ctx, font, p.x + PW - 11.0f, p.y, 8.0f, p.closed && !searching ? ">" : "v", white, ui::TextAlignment::Center);
+        if (!searching && p.closed) continue;
+        float y = p.y + H;
+        for (auto* f : visible) {
+            bar(ctx, p.x, y, PW, H, dark);
+            if (f->on) bar(ctx, p.x, y, 2.0f, H, purple);
+            text(ctx, font, p.x + 4.0f, y, PW - 8.0f, f->name, f->on ? white : gray, ui::TextAlignment::Center);
+            y += H;
+        }
+    }
+    bar(ctx, searchX, searchY, SW, H, purple);
+    text(ctx, font, searchX + 4.0f, searchY, SW - 8.0f, "Search: " + searchText + "_", white, ui::TextAlignment::Left);
+}
+
+void drawModule(MinecraftUIRenderContext& ctx, Font& font) {
+    windowLayout();
+    auto  rows  = buildRows(selected);
+    float total = (1.0f + static_cast<float>(rows.size())) * H;
+    bar(ctx, WX, WY, WW, total, mce::Color(0.07f, 0.07f, 0.09f, 0.95f));
+    bar(ctx, WX, WY, WW, H, purple);
+    text(ctx, font, WX, WY, WW - 20.0f, selected->name, white, ui::TextAlignment::Center);
+    text(ctx, font, WX + WW - 20.0f, WY, 16.0f, "X", white, ui::TextAlignment::Center);
+    for (size_t i = 0; i < rows.size(); i++)
+        drawRow(ctx, font, rows[i], WY + (1.0f + static_cast<float>(i)) * H);
+}
+
+void drawGui(MinecraftUIRenderContext& ctx, Font& font) {
+    bar(ctx, 0.0f, 0.0f, screenW, screenH, mce::Color(0.0f, 0.0f, 0.0f, 1.0f), 0.35f);
+    if (selected) drawModule(ctx, font);
+    else drawMain(ctx, font);
+}
+
+// The context keeps its default font handle; use it for all menu text.
+Font* getFont(MinecraftUIRenderContext& ctx) { return ctx.mDebugTextFontHandle->mDefaultFont.get(); }
+
+} // namespace
+
+bool featureOn(std::string const& name) { return isOn(name); }
+
+bool menuShowing() { return menuOpen; }
+
+bool onHudScreen() { return currentScreen == "hud_screen"; }
+
+void registerClickGui() {
+    loadSettings();
+
+    registerFreecam();
+    registerAutoTool();
+    registerContainerEsp();
+    registerFullbright();
+    registerKillAura();
+    registerElytraFly();
+    registerAutoSprint();
+
+    auto& bus = ll::event::EventBus::getInstance();
+
+    // Keyboard: Insert opens and closes the menu, Escape goes back, typing searches.
+    bus.emplaceListener<ll::event::KeyInputEvent>([](ll::event::KeyInputEvent& ev) {
+        int  key  = ev.keyCode();
+        bool down = ev.isDown();
+
+        if (down && key == 0x2D && !waitingBind) { // Insert
+            if (!menuOpen) {
+                if (currentScreen != "hud_screen") return;
+                auto ci = ll::service::getClientInstance();
+                if (!ci) return;
+                screenW = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x;
+                screenH = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y;
+                if (screenW <= 0.0f || screenH <= 0.0f) return;
+                // Positions from the save file may be off-screen after a resolution change.
+                for (auto& p : panels) {
+                    p.x = std::clamp(p.x, 0.0f, std::max(0.0f, screenW - PW));
+                    p.y = std::clamp(p.y, 0.0f, std::max(0.0f, screenH - H));
+                }
+                searchX = std::clamp(searchX, 0.0f, std::max(0.0f, screenW - SW));
+                searchY = std::clamp(searchY, 0.0f, std::max(0.0f, screenH - H));
+                mouseX     = screenW * 0.5f;
+                mouseY     = screenH * 0.5f;
+                leftDown   = false;
+                menuOpen   = true;
+                searchText.clear();
+            } else {
+                closeMenu();
+            }
+            ev.cancel();
+            return;
+        }
+
+        if (!menuOpen) {
+            if (down && currentScreen == "hud_screen") {
+                for (auto& p : panels)
+                    for (auto& f : p.features)
+                        if (f.bind && f.bind == key) f.on = !f.on;
+            }
+            return;
+        }
+
+        if (down) {
+            if (waitingBind) {
+                if (selected) selected->bind = (key == 0x1B || key == 0x08) ? 0 : key;
+                waitingBind = false;
+            } else if (key == 0x1B) { // Escape
+                if (picking != 0) {
+                    picking = 0;
+                    scroll  = 0;
+                    searchText.clear();
+                } else if (selected) {
+                    selected    = nullptr;
+                    waitingBind = false;
+                } else {
+                    closeMenu();
+                }
+            } else if (!selected || picking != 0) {
+                typeChar(key);
+            }
+        }
+        ev.cancel();
+    });
+
+    // Mouse: the menu takes the mouse movement to steer its own pointer and
+    // cancels the events so the camera does not turn.
+    bus.emplaceListener<ll::event::MouseInputEvent>([](ll::event::MouseInputEvent& ev) {
+        if (!menuOpen) return;
+        auto ci = ll::service::getClientInstance();
+        if (!ci) return;
+        screenW = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x;
+        screenH = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y;
+        float scaleX = ci->getGuiData()->mScreenSizeData->clientScreenSize->x > 0.0f
+                         ? ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x
+                             / ci->getGuiData()->mScreenSizeData->clientScreenSize->x
+                         : 1.0f;
+        float scaleY = ci->getGuiData()->mScreenSizeData->clientScreenSize->y > 0.0f
+                         ? ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y
+                             / ci->getGuiData()->mScreenSizeData->clientScreenSize->y
+                         : 1.0f;
+
+        int id   = static_cast<int>(ev.actionButtonId());
+        int data = static_cast<int>(ev.buttonData());
+
+        if (id == 0) { // mouse movement
+            mouseX = std::clamp(mouseX + float(ev.dx()) * scaleX, 0.0f, screenW);
+            mouseY = std::clamp(mouseY + float(ev.dy()) * scaleY, 0.0f, screenH);
+            if (leftDown) {
+                if (sliderValue || sliderInt) {
+                    applySlider(mouseX);
+                } else if (dragPanel >= 0 && dragPanel < static_cast<int>(panels.size())) {
+                    auto& p = panels[dragPanel];
+                    p.x     = std::clamp(mouseX - dragOffX, 0.0f, std::max(0.0f, screenW - PW));
+                    p.y     = std::clamp(mouseY - dragOffY, 0.0f, std::max(0.0f, screenH - H));
+                } else if (draggingSearch) {
+                    searchX = std::clamp(mouseX - searchOffX, 0.0f, std::max(0.0f, screenW - SW));
+                    searchY = std::clamp(mouseY - searchOffY, 0.0f, std::max(0.0f, screenH - H));
+                }
+            }
+            ev.cancel();
+            return;
+        }
+        if (id == 1) { // left button
+            if (data == 1) {
+                leftDown = true;
+                if (selected) moduleClick(mouseX, mouseY);
+                else mainClick(mouseX, mouseY, false);
+            } else if (data == 0) {
+                leftDown       = false;
+                dragPanel      = -1;
+                draggingSearch = false;
+                sliderValue    = nullptr;
+                sliderInt      = nullptr;
+            }
+            ev.cancel();
+            return;
+        }
+        if (id == 2) { // right button
+            if (data == 1 && !selected) mainClick(mouseX, mouseY, true);
+            ev.cancel();
+            return;
+        }
+        if (id == 4) { // wheel
+            if (selected && picking != 0) scroll += (data > 0 ? -3 : 3);
+            ev.cancel();
+            return;
+        }
+        ev.cancel();
+    });
+
+    // Drawing on the HUD screen. Also remembers which screen is open, so
+    // keybinds and Insert do not fire while chat or another screen is open.
+    bus.emplaceListener<ll::event::AfterUIRenderEvent>([](ll::event::AfterUIRenderEvent& ev) {
+        currentScreen = ev.screenView().getScreenName();
+        if (currentScreen != "hud_screen" || !menuOpen) return;
+        auto ci = ll::service::getClientInstance();
+        if (!ci) return;
+        screenW = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x;
+        screenH = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y;
+        auto& ctx  = ev.uiRenderContext();
+        Font* font = getFont(ctx);
+        if (!font) return;
+        drawGui(ctx, *font);
+        ctx.flushText(0.0f, std::nullopt);
+        // White arrow pointer with a black edge.
+        for (int i = 0; i < 11; i++) {
+            float wide = i < 8 ? i * 0.7f + 1.0f : (11 - i) * 1.3f;
+            bar(ctx, mouseX, mouseY + i, wide + 1.0f, 1.0f, black);
+            if (i > 0 && wide > 1.0f) bar(ctx, mouseX + 0.7f, mouseY + i, wide - 0.7f, 1.0f, white);
+        }
+    });
+
+    // Save settings about once a second when something changed.
+    bus.emplaceListener<ll::event::ClientLevelTickEvent>([](ll::event::ClientLevelTickEvent&) {
+        static int saveTick = 0;
+        if (++saveTick % 20 == 0) saveIfChanged();
+    });
+}
+
+} // namespace client::gui
