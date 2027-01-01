@@ -98,14 +98,14 @@ xmake f -c -y -p windows -a x64 -m release --target_type=client
 xmake -y
 ```
 
-The mod packer takes the mod version from Git. The repository has the tag `v1.1.1` on
-the head of `main`. Tag new releases the same way (`git tag v1.1.2`). If you
+The mod packer takes the mod version from Git. The repository has the tag `v1.1.2` on
+the head of `main`. Tag new releases the same way (`git tag v1.1.3`). If you
 got the code as a ZIP file with no `.git` folder, run `git init`, `git add .`,
-`git commit -m "Initial commit"` and `git tag v1.1.1` first.
+`git commit -m "Initial commit"` and `git tag v1.1.2` first.
 
 The build creates `bin\Overdose` with `Overdose.dll` and `manifest.json`.
 
-To install: download `Overdose-1.1.1.zip` from
+To install: download `Overdose-1.1.2.zip` from
 https://github.com/konn-neko/Overdose/releases, or build the mod yourself. Close
 Minecraft, copy the whole `Overdose` folder (from the ZIP, or your `bin\Overdose`
 folder) into your LeviLauncher instance's `mods` folder (for example

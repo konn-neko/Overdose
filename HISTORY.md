@@ -285,10 +285,21 @@ Resource Pack**.
 - `xmake -r -y` finished with `build ok` (exit code 0). The mod has still not been run
   in Minecraft.
 
+## Release 1.1.2 (2027-01-01)
+
+- Version 1.1.2 is a patch bump from 1.1.1: it keeps Fly and Freecam separate and adds
+  no new modules.
+- The head of `main` is tagged `v1.1.2` and pushed to GitHub.
+- GitHub release: https://github.com/konn-neko/Overdose/releases/tag/v1.1.2 with the
+  asset `Overdose-1.1.2.zip` (the `Overdose` folder: `Overdose.dll` and
+  `manifest.json` version `1.1.2`), plus `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+- The rebuild at `v1.1.2` writes `"version": "1.1.2"` into `manifest.json`.
+- The mod has still not been run in Minecraft.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (public).
-- Branch `main`; tags `v0.1.0` (old head), `v1.0.0`, `v1.1.0` and `v1.1.1` (current head). The
+- Branch `main`; tags `v0.1.0` (old head), `v1.0.0`, `v1.1.0`, `v1.1.1` and `v1.1.2` (current head). The
   mod packer reads the version from the newest tag.
 - The first three commits stage the files by area; only the tagged commit is a
   complete source tree. Do not bisect or build the earlier commits.
