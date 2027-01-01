@@ -87,7 +87,8 @@ Checked on Linux (2027-01-01):
 
 Not checked:
 
-- **No real compile** with clang-cl and LeviLamina 26.60.14 (needs Windows).
+- **No real compile**: done on 2027-01-01; it compiles cleanly on Windows with
+  clang-cl and LeviLamina 26.60.14 (see "Windows build" below).
 - **No run in Minecraft**; no screen or key was tested in game.
 - Fullbright's gamma slot probe, Kill Aura and Elytra Fly were never proven working in
   the original log either.
@@ -95,7 +96,8 @@ Not checked:
 ## First steps on the Windows VM
 
 1. Clone the repo and build (see `README.md`).
-2. Fix any compile errors; the riskiest files are `ClickGui.cpp` (text and mouse) and
+2. Fix any compile errors (done 2027-01-01: none were needed; see "Windows build"
+   below). The riskiest files are `ClickGui.cpp` (text and mouse) and
    `Fullbright.cpp` (vtable probe).
 3. Launch Bedrock 1.26.60 with LeviLamina 26.60.14 and the built mod, press Insert,
    check the menu, then toggle each module.
@@ -110,6 +112,30 @@ Not checked:
   signs in and clones. `winget install GitHub.cli` was missing before.
 - `LICENSE` (GNU GPL v3.0) and `THIRD_PARTY_NOTICES.md` (Meteor Client GPL-3.0 credit,
   BedrockTools MIT notice) were added.
+
+## Windows build (2027-01-01)
+
+- Tools on the Windows machine: xmake 3.1.3 (`C:\Program Files\xmake`, on the machine
+  PATH), LLVM 23.1.7 (installed with `winget install LLVM.LLVM`; clang-cl is in
+  `C:\Program Files\LLVM\bin`), and Visual Studio 2022 Build Tools with MSVC 14.44 and
+  Windows SDK 10.0.26100.
+- `xmake f -c -y -p windows -a x64 -m release --target_type=client` took about ten minutes
+  the first time because xmake installed LeviLamina 26.60.14 and its packages. It
+  finished with exit code 0.
+- `xmake -y` succeeded on the first try with **no compile errors**. A clean rebuild with
+  `xmake -r -y` also succeeded (`build ok`). No source file needed changes for the
+  build.
+- Output in `bin\Overdose`: `Overdose.dll` (304,640 bytes, exports `ll_mod_load`),
+  `Overdose.pdb`, and `manifest.json` (name `Overdose`, entry `Overdose.dll`, version
+  `0.1.0`, type `native`, platform `client`).
+- The build prints 5 warnings, one per `LL_TYPE_INSTANCE_HOOK` in `AutoSprint.cpp`,
+  `ElytraFly.cpp`, `Freecam.cpp`, `AutoTool.cpp` and `ContainerEsp.cpp`:
+  `unused variable '_AutoHookCount' [-Wunused-variable]`. It comes from LeviLamina's
+  `ll/api/memory/Hook.h` (the field is not marked `[[maybe_unused]]`); the mod registers
+  its hooks by hand with `::hook()`, so the warnings are harmless.
+- Still not run in Minecraft. The next step is step 3 of "First steps on the Windows VM"
+  above: launch Bedrock 1.26.60 with LeviLamina 26.60.14 and the built mod, then test
+  the menu and each module.
 
 ## Repository
 

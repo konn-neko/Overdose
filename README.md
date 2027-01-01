@@ -115,13 +115,13 @@ src/mod/
 
 ## Status and limits
 
-- Built and tested for single-player worlds only. It has no server guard yet; remove the
+- Made for single-player worlds only. It has no server guard yet; remove the
   mod from any instance you use online.
-- This source was written on Linux, where Minecraft and the LeviLamina toolchain cannot
-  run, so it has **not been compiled or run**. The first build may need small fixes,
-  mostly around menu text drawing (`ClickGui.cpp`), which calls the game's
-  `drawText` with the context's default font handle. See `HISTORY.md` for the checks
-  that were done and the first steps on the Windows VM.
+- On Windows (2027-01-01) the mod builds with xmake and clang-cl (LLVM) against
+  LeviLamina 26.60.14: `xmake -y` and a clean `xmake -r -y` both finish with no compile
+  errors and write `bin\Overdose\Overdose.dll`. It has **not been run in Minecraft**
+  yet, so the menu, text drawing (`ClickGui.cpp`) and the modules are untested in game.
+  See `HISTORY.md` for the build details and the first steps in game.
 - Freecam and Container ESP both hook `LevelRendererPlayer::setupCamera`; if a game
   update changes that function, check those two files first.
 
