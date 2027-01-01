@@ -252,10 +252,31 @@ Resource Pack**.
   Maps, No Disconnect, Force Global Resource Pack, Fly and Speed).
 - The mod has still not been run in Minecraft.
 
+## Release 1.1.1 (2027-01-01)
+
+- `src/mod/HiveUtils.cpp`: all Hive Utils session state now sits behind one mutex
+  (`sSessionMutex`): the current game, the refresh flag, the pending map vote, the team
+  color, the copied join code, the death count and the connection tracking. The old
+  `sConnectionMutex`, `sPendingVoteMutex` and atomic refresh flag were removed. This
+  stops the network packet hooks and the client tick listener from racing on those
+  fields.
+- A `/connection` reply now re-checks the refresh flag and the reply window in the same
+  locked step that changes the current game and takes the pending map vote. The map vote
+  handler now checks whether the game is ready and stores a pending vote in one locked
+  step.
+- Version 1.1.1 is a patch bump from 1.1.0: it fixes a concurrency bug in Hive Utils and
+  adds no new modules.
+- The head of `main` is tagged `v1.1.1` and pushed to GitHub.
+- GitHub release: https://github.com/konn-neko/Overdose/releases/tag/v1.1.1 with the
+  asset `Overdose-1.1.1.zip` (the `Overdose` folder: `Overdose.dll` and
+  `manifest.json` version `1.1.1`), plus `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+- The rebuild at `v1.1.1` writes `"version": "1.1.1"` into `manifest.json`.
+- The mod has still not been run in Minecraft.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (public).
-- Branch `main`; tags `v0.1.0` (old head), `v1.0.0` and `v1.1.0` (current head). The
+- Branch `main`; tags `v0.1.0` (old head), `v1.0.0`, `v1.1.0` and `v1.1.1` (current head). The
   mod packer reads the version from the newest tag.
 - The first three commits stage the files by area; only the tagged commit is a
   complete source tree. Do not bisect or build the earlier commits.
