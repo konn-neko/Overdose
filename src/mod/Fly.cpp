@@ -14,6 +14,12 @@
 namespace {
 bool fForward = false, fBack = false, fLeft = false, fRight = false, fUp = false, fDown = false;
 
+// Fly moves the player's body. Freecam moves only the camera and owns the
+// movement keys while it is on, so Fly pauses and clears its keys then.
+bool flyActive() {
+    return client::gui::featureOn("Fly") && !client::gui::featureOn("Freecam") && !client::gui::menuShowing();
+}
+
 LL_TYPE_INSTANCE_HOOK(
     FlyHook,
     ll::memory::HookPriority::Normal,
@@ -24,7 +30,7 @@ LL_TYPE_INSTANCE_HOOK(
     origin();
     auto ci = ll::service::getClientInstance();
     if (!ci || static_cast<Player*>(ci->getLocalPlayer()) != this) return;
-    if (!client::gui::featureOn("Fly") || client::gui::featureOn("Freecam") || client::gui::menuShowing()) return;
+    if (!flyActive()) return;
     if (client::gui::featureOn("Elytra Fly") && isGliding()) return;
 
     Vec2 const& rot     = getRotation(); // x = pitch, y = yaw, in degrees
@@ -53,7 +59,7 @@ LL_TYPE_INSTANCE_HOOK(
 
 void registerFly() {
     ll::event::EventBus::getInstance().emplaceListener<ll::event::KeyInputEvent>([](ll::event::KeyInputEvent& ev) {
-        if (!client::gui::featureOn("Fly") || client::gui::menuShowing() || !client::gui::onHudScreen()) {
+        if (!flyActive() || !client::gui::onHudScreen()) {
             fForward = fBack = fLeft = fRight = fUp = fDown = false;
             return;
         }

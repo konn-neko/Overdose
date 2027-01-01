@@ -12,6 +12,8 @@
 #include "mod/ClickGui.h"
 
 namespace {
+// Freecam moves only the render camera. The player body stays where it is, and
+// Fly, Speed and Elytra Fly pause while Freecam is on.
 bool  W, A, S, D, up, down;
 float offX = 0, offY = 0, offZ = 0;
 auto  last = std::chrono::steady_clock::now();

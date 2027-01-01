@@ -23,7 +23,7 @@ mods. Use the single-player modules only in your own worlds.
 |----------|---------------|--------------|
 | Player   | Auto Tool     | Picks the best hotbar tool when you start mining, using speed, Efficiency, Fortune on ores and Silk Touch on glass, ice, bookshelves and ender chests. |
 | Movement | Auto Sprint   | Holds the game's sprint input while you walk forward, so Q drops only one item. |
-| Movement | Fly           | Fly with **W A S D** in the direction you look, **Space** up and **Shift** down. Let go to hover. Speed slider. |
+| Movement | Fly           | Fly your character with **W A S D** in the direction you look, **Space** up and **Shift** down. Let go to hover. Speed slider. Moves your character; Freecam moves only the camera. |
 | Movement | Speed         | Multiplies normal walking and sprinting speed. Multiplier slider. |
 | Movement | Elytra Fly    | While gliding: **W** flies where you look, **R** climbs, **Shift** descends, let go to hover. Speed slider. |
 | Render   | Container ESP | Highlights storage blocks through walls, in their own colours, up to 150 blocks away. Whitelist picker, Fill Opacity and Line Strength sliders. |

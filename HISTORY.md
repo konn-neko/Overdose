@@ -273,6 +273,18 @@ Resource Pack**.
 - The rebuild at `v1.1.1` writes `"version": "1.1.1"` into `manifest.json`.
 - The mod has still not been run in Minecraft.
 
+## Fly and Freecam kept apart (2027-01-01)
+
+- `src/mod/Fly.cpp`: Fly moves the player's body; Freecam moves only the camera and
+  owns the movement keys while it is on. The movement hook and the key listener now
+  share `flyActive()`, which checks Fly, Freecam and the menu. Fly key flags are
+  cleared while Freecam is on, so no Fly key stays stuck.
+- `src/mod/Freecam.cpp`: a comment records the split: Freecam is camera-only, and Fly,
+  Speed and Elytra Fly pause while it is on.
+- `README.md`: the Fly row now says that Fly moves your character, not the camera.
+- `xmake -r -y` finished with `build ok` (exit code 0). The mod has still not been run
+  in Minecraft.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (public).
