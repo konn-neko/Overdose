@@ -1,0 +1,74 @@
+#include <cmath>
+
+#include "ll/api/event/EventBus.h"
+#include "ll/api/event/input/KeyInputEvent.h"
+#include "ll/api/memory/Hook.h"
+#include "ll/api/service/TargetedBedrock.h"
+#include "mc/client/game/ClientInstance.h"
+#include "mc/client/player/LocalPlayer.h"
+#include "mc/deps/core/math/Vec2.h"
+#include "mc/deps/core/math/Vec3.h"
+#include "mc/world/actor/player/Player.h"
+#include "mod/ClickGui.h"
+
+namespace {
+bool fForward = false, fBack = false, fLeft = false, fRight = false, fUp = false, fDown = false;
+
+LL_TYPE_INSTANCE_HOOK(
+    FlyHook,
+    ll::memory::HookPriority::Normal,
+    Player,
+    &Player::$normalTick,
+    void
+) {
+    origin();
+    auto ci = ll::service::getClientInstance();
+    if (!ci || static_cast<Player*>(ci->getLocalPlayer()) != this) return;
+    if (!client::gui::featureOn("Fly") || client::gui::featureOn("Freecam") || client::gui::menuShowing()) return;
+    if (client::gui::featureOn("Elytra Fly") && isGliding()) return;
+
+    Vec2 const& rot     = getRotation(); // x = pitch, y = yaw, in degrees
+    float       pitch   = rot.x * 0.0174533f, yaw = rot.y * 0.0174533f;
+    float       forward = float(fForward) - float(fBack);
+    float       side    = float(fRight) - float(fLeft);
+    float       up      = float(fUp) - float(fDown);
+
+    float cosPitch = std::cos(pitch);
+    float x        = -std::sin(yaw) * cosPitch * forward - std::cos(yaw) * side;
+    float y        = -std::sin(pitch) * forward + up;
+    float z        = std::cos(yaw) * cosPitch * forward - std::sin(yaw) * side;
+    float len      = std::sqrt(x * x + y * y + z * z);
+    if (len > 1.0f) {
+        x /= len;
+        y /= len;
+        z /= len;
+    }
+
+    Vec3& move = const_cast<Vec3&>(getPosDelta());
+    move.x     = x * flySpeed;
+    move.y     = y * flySpeed + 0.08f; // also cancels gravity
+    move.z     = z * flySpeed;
+}
+} // namespace
+
+void registerFly() {
+    ll::event::EventBus::getInstance().emplaceListener<ll::event::KeyInputEvent>([](ll::event::KeyInputEvent& ev) {
+        if (!client::gui::featureOn("Fly") || client::gui::menuShowing() || !client::gui::onHudScreen()) {
+            fForward = fBack = fLeft = fRight = fUp = fDown = false;
+            return;
+        }
+        bool down = ev.isDown();
+        switch (ev.keyCode()) {
+        case 'W': fForward = down; break;
+        case 'S': fBack = down; break;
+        case 'A': fLeft = down; break;
+        case 'D': fRight = down; break;
+        case 32: fUp = down; break;
+        case 16:
+        case 160: fDown = down; break;
+        default: return;
+        }
+    });
+
+    FlyHook::hook();
+}

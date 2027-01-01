@@ -12,7 +12,8 @@ about its state. It is written for whoever continues the work on the Windows VM.
 - The name **Overdose** was kept. **Overclock** was added as a suggested second name
   (see `README.md`).
 - The log refused modules for online servers (Hive modules, NoDisconnect, ForceGlobalRP).
-  They were not added here. This mod is for single-player worlds.
+  They were not in the first release. The user later asked for the four BedrockTools
+  modules to be added; see "Hive modules added" below.
 
 ## What was built (2026-12-31)
 
@@ -148,10 +149,113 @@ Not checked:
   v0.1.0 build; the DLL still has the same size.
 - The mod has still not been run in Minecraft.
 
+## Hive modules added (2027-01-01)
+
+The user asked for four modules from the BedrockTools source (MIT License,
+Copyright (c) 2026 RadiantByte, cloned for reference only to `build/ref-bedrocktools` and
+deleted afterwards): **Hive Utils**, **Hive Maps**, **No Disconnect** and **Force Global
+Resource Pack**.
+
+- `src/mod/HiveMaps.h/.cpp`: port of BedrockTools' Hive map data module. Fetches map
+  lists from `https://api.playhive.com/v0/game/map/<game>` with WinHTTP (6 second
+  timeout), keeps a one hour cache in `mods/Overdose-hive-maps-cache.json`, records the
+  `Retry-After` header in the error text on HTTP 429, and includes the bundled BedWars seed list for when the API cannot
+  be reached. Refreshes run on a detached thread.
+- `src/mod/HiveUtils.cpp`: port of BedrockTools' Hive Utils. Auto requeue (cooldown 3 s,
+  optional delay, requeue on death/finish, team eliminated, game over, Murder Mystery /
+  Hide and Seek / DeathRun roles, DeathRun death limit), `/connection` game probe after a
+  dimension change or world join, chat filters, auto accept friend/party invites, custom
+  server join code to clipboard, auto map vote from modal form 10457, vote announce,
+  map avoider, requeue keybind and chat capture.
+- `src/mod/NoDisconnect.cpp`: Windows adaptation of BedrockTools' Android lifecycle hooks.
+  It holds `AppPlatform::_fireAppSuspended` / `_fireAppPaused` while a local player is in
+  a world, and holds the matching resumed/unpaused callback, so the lifecycle state stays
+  balanced. The calls are skipped, not passed to the game, until resume.
+- `src/mod/ForceGlobalRp.cpp`: Force Global Resource Pack. Hooks the exported
+  `ClientNetworkHandler::$handle(ResourcePacksInfoPacket)` and
+  `$handle(ResourcePackStackPacket)` (the same exported functions BedrockTools uses on
+  Windows), clears `mResourcePackRequired`, `mForceDisableVibrantVisuals` and
+  `mTexturePackRequired`, and also stores the `ClientNetworkHandler*` for Hive Utils.
+- `ClickGui.h/.cpp`: new **Misc** column (default position below the Player column to fit
+  small screens), settings rows for Hive Utils and Hive Maps, map pickers (pick 3 = vote,
+  4 = avoid), variant cycling, searchable pickers with All/None, module window scrolling,
+  requeue keybind capture, and save/load of Hive settings as one `hivecfg <json>` line in
+  `mods/Overdose-settings.txt`.
+- `xmake.lua`: added `winhttp` and `user32` system links for Windows.
+- `README.md`, `THIRD_PARTY_NOTICES.md`, `HISTORY.md`: updated for the four modules.
+
+### Build and link checks (2027-01-01)
+
+- First link of the new modules failed with unresolved MCNAPI symbols:
+  `ClientNetworkHandler::$handle(TextPacket)`, `$handle(SetTitlePacket)`,
+  `$handle(ModalFormRequestPacket)`, `LocalPlayer::$changeDimension` and
+  `AppPlatform::$_fireAppSuspended/Resumed/Paused/Unpaused` are not exported by the
+  LeviLamina 26.60.14 import library (MCNAPI is deprecated).
+- Fix: those hooks are now installed at runtime from the live object's vtable, like
+  Fullbright. `HiveUtils.cpp` uses `ll::memory::getVtableIndex` plus `ll::memory::hook`
+  on the vtable target; the handler pointer is captured by the exported resource-pack
+  hook. `NoDisconnect.cpp` finds the
+  `AppPlatform` slots with a 1024-entry probe table and hooks the slot targets.
+- `xmake -r -y` then finished with `build ok` (exit code 0). Compile warnings: one per
+  `LL_TYPE_INSTANCE_HOOK` (`_AutoHookCount`, now including the two Force Global RP hooks),
+  and none for the new runtime hooks after an unused helper was removed.
+- Still not run in Minecraft: no Minecraft install, Microsoft account or hardware GPU is
+  available on this VM. The runtime hooks, the menu layout and all four modules are
+  untested in game.
+- Review fixes after the build: clicks below the module window no longer reach hidden
+  rows; the Hive Maps game choice is saved and loaded; unused callback plumbing was
+  removed from `HiveMaps`; the network handler now comes only from the captured
+  `ResourcePacksInfo` / `ResourcePackStack` hook (the unchecked packet-queue scan was
+  removed); hook installation logs an info line on success and one warning on failure
+  (no log spam from retries).
+
+## Hive hook timing, vote form gap, Fly and Speed (2027-01-01)
+
+- `ForceGlobalRp.cpp`: both resource-pack packet detours now call
+  `client::hiveutils::onNetworkHandlerCaptured()` immediately after storing the
+  `ClientNetworkHandler*`. Hive Utils installs its text, title and modal packet hooks at
+  login instead of waiting for the next level tick.
+- `HiveUtils.cpp`: hook installation is guarded by a mutex. A warning is logged once if
+  a hook attempt fails, and a 5 second watchdog logs one clear warning after a player
+  joins a world if the hooks still have not installed. The warning says whether the
+  network handler was never captured, the packet hooks failed on it, or only the
+  change-dimension hook is missing. The watchdog timer resets when leaving a world.
+- `HiveUtils.cpp`: fixed map vote forms arriving before the `/connection` reply after a
+  dimension change. While the current game is unknown or refreshing, the form is held
+  as a pending vote. When the `/connection` reply names the game, the preferred map is
+  chosen with that game's rules and answered; if no preference matches or the reply
+  does not arrive within 3 seconds, the original form is replayed so the player can
+  still vote.
+- `ClickGui.h/.cpp`: added mutex-protected snapshots of the vote and avoid map
+  preferences for the network-thread handlers.
+- Added **Fly** and **Speed** modules to the Movement column:
+  - `src/mod/Fly.cpp`: **W A S D** moves in the look direction, **Space** goes up,
+    **Shift** goes down, and no keys hovers. Speed slider (`flySpeed`).
+  - `src/mod/Speed.cpp`: multiplies horizontal movement delta by a factor
+    (`walkSpeed`).
+  - Both hook `Player::$normalTick` on the local player, skip while Freecam or the menu
+    is open, and respect Elytra Fly while gliding.
+- `ClickGui.h/.cpp`: Movement column now lists Auto Sprint, Fly, Speed and Elytra Fly;
+  settings save and load `fly` and `walk`.
+- `README.md`: updated features, layout, version tag instructions and notes.
+- `xmake -r -y` finished with `build ok` (exit code 0); only the existing
+  `_AutoHookCount` hook warnings remain (now one per `LL_TYPE_INSTANCE_HOOK`, including
+  Fly and Speed). Still not run in Minecraft.
+
+## Release 1.1.0 (2027-01-01)
+
+- The head of `main` is tagged `v1.1.0` and pushed to GitHub.
+- GitHub release: https://github.com/konn-neko/Overdose/releases/tag/v1.1.0 with the
+  asset `Overdose-1.1.0.zip` (the `Overdose` folder: `Overdose.dll` and
+  `manifest.json` version `1.1.0`), plus `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+- Version 1.1.0 is a minor bump from 1.0.0: it adds new features (Hive Utils, Hive
+  Maps, No Disconnect, Force Global Resource Pack, Fly and Speed).
+- The mod has still not been run in Minecraft.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (public).
-- Branch `main`; tags `v0.1.0` (old head) and `v1.0.0` (current head). The mod packer
-  reads the version from the newest tag.
+- Branch `main`; tags `v0.1.0` (old head), `v1.0.0` and `v1.1.0` (current head). The
+  mod packer reads the version from the newest tag.
 - The first three commits stage the files by area; only the tagged commit is a
   complete source tree. Do not bisect or build the earlier commits.

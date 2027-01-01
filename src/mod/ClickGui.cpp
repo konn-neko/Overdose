@@ -4,11 +4,15 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/input/KeyInputEvent.h"
@@ -29,6 +33,7 @@
 #include "mc/deps/core/math/Color.h"
 #include "mc/deps/input/RectangleArea.h"
 #include "mod/ClickGui.h"
+#include "mod/HiveMaps.h"
 
 namespace client::gui {
 namespace {
@@ -64,9 +69,10 @@ struct Panel {
 
 std::vector<Panel> panels = {
     {"Player",    8.0f,  24.0f, false, {{"Auto Tool"}}},
-    {"Movement", 100.0f, 24.0f, false, {{"Auto Sprint"}, {"Elytra Fly"}}},
+    {"Movement", 100.0f, 24.0f, false, {{"Auto Sprint"}, {"Fly"}, {"Speed"}, {"Elytra Fly"}}},
     {"Render",   192.0f, 24.0f, false, {{"Container ESP"}, {"Freecam"}, {"Fullbright"}}},
     {"Combat",   284.0f, 24.0f, false, {{"Kill Aura"}}},
+    {"Misc",     8.0f,  84.0f, false, {{"Hive Utils"}, {"Hive Maps"}, {"No Disconnect"}, {"Force Global RP"}}},
 };
 
 // Menu state
@@ -86,7 +92,8 @@ std::string searchText;
 
 Feature* selected    = nullptr;
 bool     waitingBind = false;
-int      picking     = 0; // 0 = module window, 1 = storage block picker, 2 = entity picker
+bool     waitingRequeueBind = false;
+int      picking     = 0; // 0 = module window, 1 = block picker, 2 = mob picker, 3 = vote map picker, 4 = avoid map picker
 int      scroll      = 0;
 
 float* sliderValue = nullptr;
@@ -96,6 +103,8 @@ int    sliderMinInt = 0, sliderMaxInt = 1;
 
 float WX = 0.0f, WY = 0.0f;
 
+std::mutex hivePrefsMutex;
+
 // ---------------------------------------------------------------------------
 // Small string helpers
 // ---------------------------------------------------------------------------
@@ -103,6 +112,13 @@ float WX = 0.0f, WY = 0.0f;
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
+}
+
+std::string trimText(std::string s) {
+    auto first = std::find_if_not(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+    auto last  = std::find_if_not(s.rbegin(), s.rend(), [](unsigned char c) { return std::isspace(c) != 0; }).base();
+    if (first >= last) return {};
+    return std::string(first, last);
 }
 
 std::string stripNs(std::string s) {
@@ -181,10 +197,151 @@ std::filesystem::path settingsFile() {
     return ll::mod::NativeMod::current()->getModDir().parent_path() / "Overdose-settings.txt";
 }
 
+nlohmann::json mapPrefsToJson(std::map<std::string, std::vector<std::string>> const& prefs) {
+    auto out = nlohmann::json::object();
+    for (auto const& [key, values] : prefs) out[key] = values;
+    return out;
+}
+
+std::map<std::string, std::vector<std::string>> jsonToMapPrefs(nlohmann::json const& value) {
+    std::map<std::string, std::vector<std::string>> out;
+    if (!value.is_object()) return out;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+        if (!it.value().is_array()) continue;
+        std::string key = trimText(it.key());
+        if (key.empty()) continue;
+        std::vector<std::string> values;
+        std::set<std::string>    seen;
+        for (auto const& item : it.value()) {
+            if (!item.is_string()) continue;
+            std::string name = trimText(item.get<std::string>());
+            if (name.empty()) continue;
+            if (seen.insert(lower(name)).second) values.push_back(std::move(name));
+        }
+        if (!values.empty()) out[key] = std::move(values);
+    }
+    return out;
+}
+
+nlohmann::json hiveSettingsJson() {
+    auto j = nlohmann::json::object();
+    j["autoRequeue"]                     = hiveAutoRequeue;
+    j["requeueDelaySeconds"]             = hiveRequeueDelay;
+    j["useHub"]                          = hiveUseHub;
+    j["autoRequeueSoloMode"]             = hiveAutoRequeueSoloMode;
+    j["autoRequeueTeamElimination"]      = hiveAutoRequeueTeamElimination;
+    j["autoRequeueGameOver"]             = hiveAutoRequeueGameOver;
+    j["roleMurderer"]                    = hiveRoleMurderer;
+    j["roleSheriff"]                     = hiveRoleSheriff;
+    j["roleInnocent"]                    = hiveRoleInnocent;
+    j["roleHider"]                       = hiveRoleHider;
+    j["roleSeeker"]                      = hiveRoleSeeker;
+    j["roleDeath"]                       = hiveRoleDeath;
+    j["roleRunner"]                      = hiveRoleRunner;
+    j["deathCountEnabled"]               = hiveDeathCountEnabled;
+    j["deathCountLimit"]                 = hiveDeathCountLimit;
+    j["copyCustomServerCode"]            = hiveCopyCustomServerCode;
+    j["copyCustomServerCodeIncludeCommand"] = hiveCopyCustomServerCodeCommand;
+    j["hidePromoMessages"]               = hiveHidePromoMessages;
+    j["hideUnusedUnlocks"]               = hiveHideUnusedUnlocks;
+    j["hidePlayerJoined"]                = hiveHidePlayerJoined;
+    j["hideUnrankedPlayerMessages"]      = hiveHideUnrankedPlayerMessages;
+    j["hideHivePlusMessages"]            = hiveHideHivePlusMessages;
+    j["hideNoTeaming"]                   = hiveHideNoTeaming;
+    j["showConnectionMessages"]          = hiveShowConnectionMessages;
+    j["autoAcceptFriend"]                = hiveAutoAcceptFriend;
+    j["autoAcceptParty"]                 = hiveAutoAcceptParty;
+    j["autoMapVote"]                     = hiveAutoMapVote;
+    j["announceVote"]                    = hiveAnnounceVote;
+    j["announceVoteMessage"]             = hiveAnnounceVoteMessage;
+    j["mapAvoider"]                      = hiveMapAvoider;
+    j["requeueKeybind"]                  = hiveRequeueKeybind;
+    j["uiMapVoteGame"]                   = hiveVoteGame;
+    j["uiMapVoteVariant"]                = hiveVoteVariant;
+    j["uiMapAvoidGame"]                  = hiveAvoidGame;
+    j["uiMapAvoidVariant"]               = hiveAvoidVariant;
+    j["uiMapsGame"]                      = hiveMapsGame;
+    j["mapVotePreferences"]              = mapPrefsToJson(hiveVotePreferences);
+    j["mapAvoidPreferences"]             = mapPrefsToJson(hiveAvoidPreferences);
+    return j;
+}
+
+void loadHiveSettings(nlohmann::json const& j) {
+    auto readBool = [&](char const* key, bool& value) {
+        auto it = j.find(key);
+        if (it != j.end() && it->is_boolean()) value = it->get<bool>();
+    };
+    auto readInt = [&](char const* key, int& value) {
+        auto it = j.find(key);
+        if (it != j.end() && it->is_number_integer()) value = it->get<int>();
+    };
+    auto readString = [&](char const* key, std::string& value) {
+        auto it = j.find(key);
+        if (it != j.end() && it->is_string()) value = it->get<std::string>();
+    };
+    readBool("useHub", hiveUseHub);
+    readBool("autoRequeue", hiveAutoRequeue);
+    readInt("requeueDelaySeconds", hiveRequeueDelay);
+    hiveRequeueDelay = std::clamp(hiveRequeueDelay, 0, 10);
+    readBool("autoRequeueSoloMode", hiveAutoRequeueSoloMode);
+    readBool("autoRequeueTeamElimination", hiveAutoRequeueTeamElimination);
+    readBool("autoRequeueGameOver", hiveAutoRequeueGameOver);
+    readBool("roleMurderer", hiveRoleMurderer);
+    readBool("roleSheriff", hiveRoleSheriff);
+    readBool("roleInnocent", hiveRoleInnocent);
+    readBool("roleHider", hiveRoleHider);
+    readBool("roleSeeker", hiveRoleSeeker);
+    readBool("roleDeath", hiveRoleDeath);
+    readBool("roleRunner", hiveRoleRunner);
+    readBool("deathCountEnabled", hiveDeathCountEnabled);
+    readInt("deathCountLimit", hiveDeathCountLimit);
+    hiveDeathCountLimit = std::clamp(hiveDeathCountLimit, 1, 100);
+    readBool("copyCustomServerCode", hiveCopyCustomServerCode);
+    readBool("copyCustomServerCodeIncludeCommand", hiveCopyCustomServerCodeCommand);
+    readBool("hidePromoMessages", hiveHidePromoMessages);
+    readBool("hideUnusedUnlocks", hiveHideUnusedUnlocks);
+    readBool("hidePlayerJoined", hiveHidePlayerJoined);
+    readBool("hideUnrankedPlayerMessages", hiveHideUnrankedPlayerMessages);
+    readBool("hideHivePlusMessages", hiveHideHivePlusMessages);
+    readBool("hideNoTeaming", hiveHideNoTeaming);
+    readBool("showConnectionMessages", hiveShowConnectionMessages);
+    readBool("autoAcceptFriend", hiveAutoAcceptFriend);
+    readBool("autoAcceptParty", hiveAutoAcceptParty);
+    readBool("autoMapVote", hiveAutoMapVote);
+    readBool("announceVote", hiveAnnounceVote);
+    readString("announceVoteMessage", hiveAnnounceVoteMessage);
+    readBool("mapAvoider", hiveMapAvoider);
+    readInt("requeueKeybind", hiveRequeueKeybind);
+    readString("uiMapVoteGame", hiveVoteGame);
+    readString("uiMapVoteVariant", hiveVoteVariant);
+    readString("uiMapAvoidGame", hiveAvoidGame);
+    readString("uiMapAvoidVariant", hiveAvoidVariant);
+    readString("uiMapsGame", hiveMapsGame);
+    hiveVoteGame  = client::hive::apiGameId(hiveVoteGame);
+    hiveAvoidGame = client::hive::apiGameId(hiveAvoidGame);
+    hiveMapsGame  = client::hive::apiGameId(hiveMapsGame);
+    if (hiveVoteGame.empty()) hiveVoteGame = "bed";
+    if (hiveAvoidGame.empty()) hiveAvoidGame = "bed";
+    if (hiveMapsGame.empty()) hiveMapsGame = "bed";
+    hiveVoteVariant  = client::hive::normalizeVariant(hiveVoteVariant);
+    hiveAvoidVariant = client::hive::normalizeVariant(hiveAvoidVariant);
+    if (auto it = j.find("mapVotePreferences"); it != j.end()) {
+        auto parsed = jsonToMapPrefs(*it);
+        std::lock_guard lock(hivePrefsMutex);
+        hiveVotePreferences = std::move(parsed);
+    }
+    if (auto it = j.find("mapAvoidPreferences"); it != j.end()) {
+        auto parsed = jsonToMapPrefs(*it);
+        std::lock_guard lock(hivePrefsMutex);
+        hiveAvoidPreferences = std::move(parsed);
+    }
+}
+
 std::string settingsText() {
     std::ostringstream out;
     out << "fill " << espFill << "\nline " << espLine << "\nspeed " << freecamSpeed << "\n";
     out << "elytra " << elytraSpeed << "\n";
+    out << "fly " << flySpeed << "\nwalk " << walkSpeed << "\n";
     out << "kaRange " << killAuraRange << "\nkaDelay " << killAuraDelay << "\nkaMax " << killAuraMaxTargets << "\n";
     out << "kaSwitch " << killAuraAutoSwitch << "\nkaBabies " << killAuraIgnoreBabies << "\nkaNamed "
         << killAuraIgnoreNamed << "\nkaTamed " << killAuraIgnoreTamed << "\n";
@@ -198,6 +355,7 @@ std::string settingsText() {
         for (auto& f : p.features)
             if (f.bind) out << "bind " << f.bind << " " << f.name << "\n";
     }
+    out << "hivecfg " << hiveSettingsJson().dump() << "\n";
     return out.str();
 }
 
@@ -215,6 +373,11 @@ void loadSettings() {
     if (!file) return;
     espWhitelist.clear();
     killAuraMobs.clear();
+    {
+        std::lock_guard lock(hivePrefsMutex);
+        hiveVotePreferences.clear();
+        hiveAvoidPreferences.clear();
+    }
     std::string row;
     while (std::getline(file, row)) {
         std::istringstream in(row);
@@ -225,6 +388,8 @@ void loadSettings() {
         else if (kind == "line") in >> espLine;
         else if (kind == "speed") in >> freecamSpeed;
         else if (kind == "elytra") in >> elytraSpeed;
+        else if (kind == "fly") in >> flySpeed;
+        else if (kind == "walk") in >> walkSpeed;
         else if (kind == "kaRange") in >> killAuraRange;
         else if (kind == "kaDelay") in >> killAuraDelay;
         else if (kind == "kaMax") in >> killAuraMaxTargets;
@@ -253,6 +418,12 @@ void loadSettings() {
             std::string name;
             if (!(in >> key) || !std::getline(in >> std::ws, name)) continue;
             if (Feature* f = findFeature(name)) f->bind = key;
+        } else if (kind == "hivecfg") {
+            std::string rest;
+            if (std::getline(in >> std::ws, rest)) {
+                auto parsed = nlohmann::json::parse(rest, nullptr, false);
+                if (!parsed.is_discarded() && parsed.is_object()) loadHiveSettings(parsed);
+            }
         }
     }
     lastSaved = settingsText();
@@ -265,6 +436,11 @@ void loadSettings() {
 void windowLayout() {
     WX = (screenW - WW) * 0.5f;
     WY = std::max(24.0f, (screenH - 340.0f) * 0.5f);
+}
+
+int moduleMaxRows() {
+    windowLayout();
+    return std::max(3, static_cast<int>((screenH - WY - H - 8.0f) / H) - 1);
 }
 
 void applySlider(float mx) {
@@ -289,6 +465,7 @@ void closeMenu() {
     picking        = 0;
     scroll         = 0;
     waitingBind    = false;
+    waitingRequeueBind = false;
     dragPanel      = -1;
     draggingSearch = false;
     leftDown       = false;
@@ -313,6 +490,8 @@ enum class Kind {
     Block,
     Category,
     Mob,
+    MapRow,
+    RequeueBind,
     Back,
 };
 
@@ -393,6 +572,17 @@ Row mobRow(std::string key) {
     r.key = r.text = std::move(key);
     return r;
 }
+Row mapRow(std::string key) {
+    Row r;
+    r.kind = Kind::MapRow;
+    r.key = r.text = std::move(key);
+    return r;
+}
+Row requeueBindRow() {
+    Row r;
+    r.kind = Kind::RequeueBind;
+    return r;
+}
 Row categoryRow(std::string title) {
     Row r;
     r.kind = Kind::Category;
@@ -460,6 +650,106 @@ std::vector<Row> mobRows() {
     return out;
 }
 
+std::string gameLabel(std::string const& id) {
+    for (auto const& [gameId, label] : client::hive::gameOptions())
+        if (gameId == id) return label;
+    return id;
+}
+
+std::string nextGameId(std::string const& id) {
+    auto const& options = client::hive::gameOptions();
+    if (options.empty()) return "bed";
+    for (std::size_t i = 0; i < options.size(); ++i)
+        if (options[i].first == id) return options[(i + 1) % options.size()].first;
+    return options.front().first;
+}
+
+std::vector<std::string> variantChoices(std::string const& game, std::string const& current) {
+    std::vector<std::string> out;
+    std::set<std::string>    seen;
+    for (auto variant : client::hive::variantsForGame(game)) {
+        variant = client::hive::normalizeVariant(std::move(variant));
+        if (seen.insert(variant).second) out.push_back(std::move(variant));
+    }
+    std::string cur = client::hive::normalizeVariant(current);
+    if (seen.insert(cur).second) out.push_back(cur);
+    if (out.empty()) out.push_back("REGULAR");
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::string nextVariant(std::string const& game, std::string const& current) {
+    auto options = variantChoices(game, current);
+    if (options.empty()) return "REGULAR";
+    std::string cur = client::hive::normalizeVariant(current);
+    for (std::size_t i = 0; i < options.size(); ++i)
+        if (options[i] == cur) return options[(i + 1) % options.size()];
+    return options.front();
+}
+
+std::string mapRuleKeyFor(bool avoid) {
+    return client::hive::mapRuleKey(
+        avoid ? hiveAvoidGame : hiveVoteGame,
+        avoid ? hiveAvoidVariant : hiveVoteVariant
+    );
+}
+
+std::vector<std::string> selectedMaps(bool avoid) {
+    auto const& prefs = avoid ? hiveAvoidPreferences : hiveVotePreferences;
+    auto        it    = prefs.find(mapRuleKeyFor(avoid));
+    if (it == prefs.end()) return {};
+    return it->second;
+}
+
+bool isMapSelected(bool avoid, std::string const& name) {
+    std::string wanted = lower(name);
+    for (auto const& saved : selectedMaps(avoid))
+        if (lower(saved) == wanted) return true;
+    return false;
+}
+
+void toggleMap(bool avoid, std::string const& name) {
+    std::lock_guard lock(hivePrefsMutex);
+    std::string key = mapRuleKeyFor(avoid);
+    auto&       prefs = avoid ? hiveAvoidPreferences : hiveVotePreferences;
+    auto&       list  = prefs[key];
+    std::string wanted = lower(name);
+    auto        it = std::find_if(list.begin(), list.end(), [&](std::string const& item) { return lower(item) == wanted; });
+    if (it != list.end()) list.erase(it);
+    else list.push_back(name);
+    if (list.empty()) prefs.erase(key);
+}
+
+std::vector<std::string> shownMapNames(bool avoid) {
+    std::string game    = avoid ? hiveAvoidGame : hiveVoteGame;
+    std::string variant = avoid ? hiveAvoidVariant : hiveVoteVariant;
+    auto        saved   = selectedMaps(avoid);
+    std::string query   = lower(searchText);
+    std::vector<std::string> out;
+    std::set<std::string>    seen;
+    auto push = [&](std::string const& name) {
+        if (!query.empty() && lower(name).find(query) == std::string::npos) return;
+        if (!seen.insert(lower(name)).second) return;
+        out.push_back(name);
+    };
+    for (auto const& map : client::hive::mapsForVariant(game, variant)) push(map.name);
+    for (auto const& name : saved) push(name);
+    return out;
+}
+
+std::string mapStatusShort(std::string const& game) {
+    auto snapshot = client::hive::mapSnapshot(game);
+    if (snapshot.loading) return snapshot.maps.empty() ? "Hive maps: loading..." : "Hive maps: refreshing...";
+    if (!snapshot.maps.empty()) {
+        if (!snapshot.error.empty() || snapshot.stale) {
+            return "Hive maps: " + std::to_string(snapshot.maps.size()) + " cached";
+        }
+        return "Hive maps: " + std::to_string(snapshot.maps.size()) + " loaded";
+    }
+    if (!snapshot.error.empty()) return "Hive maps: no list";
+    return "Hive maps: no data";
+}
+
 std::vector<Row> buildRows(Feature* f) {
     std::vector<Row> rows;
     windowLayout();
@@ -486,12 +776,28 @@ std::vector<Row> buildRows(Feature* f) {
         rows.push_back(backRow());
         return rows;
     }
+    if (picking == 3 || picking == 4) {
+        bool avoid = picking == 4;
+        auto list  = shownMapNames(avoid);
+        int  room  = std::max(4, static_cast<int>((screenH - WY - H - 8) / H) - 3);
+        scroll     = std::clamp(scroll, 0, std::max(0, static_cast<int>(list.size()) - room));
+        rows.push_back(searchRow());
+        rows.push_back(allNoneRow());
+        for (int i = scroll; i < scroll + room && i < static_cast<int>(list.size()); i++)
+            rows.push_back(mapRow(list[i]));
+        rows.push_back(backRow());
+        return rows;
+    }
     if (f->name == "Container ESP") {
         rows.push_back(sliderRow("Fill Opacity", &espFill, 0.0f, 1.0f));
         rows.push_back(sliderRow("Line Strength", &espLine, 0.0f, 1.0f));
         rows.push_back(buttonRow("Select Storage Blocks"));
     } else if (f->name == "Freecam") {
         rows.push_back(sliderRow("Speed", &freecamSpeed, 0.2f, 5.0f));
+    } else if (f->name == "Fly") {
+        rows.push_back(sliderRow("Speed", &flySpeed, 0.2f, 2.5f));
+    } else if (f->name == "Speed") {
+        rows.push_back(sliderRow("Multiplier", &walkSpeed, 1.0f, 5.0f));
     } else if (f->name == "Elytra Fly") {
         rows.push_back(sliderRow("Speed", &elytraSpeed, 0.2f, 2.5f));
     } else if (f->name == "Kill Aura") {
@@ -503,11 +809,72 @@ std::vector<Row> buildRows(Feature* f) {
         rows.push_back(checkRow("Ignore Babies", &killAuraIgnoreBabies));
         rows.push_back(checkRow("Ignore Named", &killAuraIgnoreNamed));
         rows.push_back(checkRow("Ignore Tamed", &killAuraIgnoreTamed));
+    } else if (f->name == "Hive Utils") {
+        rows.push_back(dividerRow("Requeue"));
+        rows.push_back(checkRow("Auto Requeue", &hiveAutoRequeue));
+        rows.push_back(intSliderRow("Requeue Delay", &hiveRequeueDelay, 0, 10));
+        rows.push_back(checkRow("Return To Hub", &hiveUseHub));
+        rows.push_back(checkRow("Solo Death / Finish", &hiveAutoRequeueSoloMode));
+        rows.push_back(checkRow("Team Eliminated", &hiveAutoRequeueTeamElimination));
+        rows.push_back(checkRow("Game Over", &hiveAutoRequeueGameOver));
+        rows.push_back(dividerRow("Shortcut"));
+        rows.push_back(requeueBindRow());
+        rows.push_back(buttonRow("Requeue Now"));
+        rows.push_back(dividerRow("Roles: Murder Mystery"));
+        rows.push_back(checkRow("Murderer", &hiveRoleMurderer));
+        rows.push_back(checkRow("Sheriff", &hiveRoleSheriff));
+        rows.push_back(checkRow("Innocent", &hiveRoleInnocent));
+        rows.push_back(dividerRow("Roles: Hide and Seek"));
+        rows.push_back(checkRow("Hider", &hiveRoleHider));
+        rows.push_back(checkRow("Seeker", &hiveRoleSeeker));
+        rows.push_back(dividerRow("Roles: DeathRun"));
+        rows.push_back(checkRow("Death", &hiveRoleDeath));
+        rows.push_back(checkRow("Runner", &hiveRoleRunner));
+        rows.push_back(checkRow("Death Limit", &hiveDeathCountEnabled));
+        rows.push_back(intSliderRow("Deaths Before Requeue", &hiveDeathCountLimit, 1, 100));
+        rows.push_back(dividerRow("Maps: Auto Map Vote"));
+        rows.push_back(checkRow("Auto Map Vote", &hiveAutoMapVote));
+        rows.push_back(checkRow("Announce Vote", &hiveAnnounceVote));
+        rows.push_back(checkRow("Map Avoider", &hiveMapAvoider));
+        rows.push_back(buttonRow("Vote Game: " + gameLabel(hiveVoteGame)));
+        rows.push_back(buttonRow("Vote Variant: " + client::hive::variantLabel(hiveVoteVariant)));
+        rows.push_back(buttonRow("Select Preferred Maps"));
+        rows.push_back(buttonRow("Avoid Game: " + gameLabel(hiveAvoidGame)));
+        rows.push_back(buttonRow("Avoid Variant: " + client::hive::variantLabel(hiveAvoidVariant)));
+        rows.push_back(buttonRow("Select Avoided Maps"));
+        rows.push_back(dividerRow(mapStatusShort(hiveVoteGame)));
+        rows.push_back(dividerRow(mapStatusShort(hiveAvoidGame)));
+        rows.push_back(buttonRow("Refresh Hive Maps"));
+        rows.push_back(buttonRow("Clear Hive Map Cache"));
+        rows.push_back(dividerRow("Chat Filters"));
+        rows.push_back(checkRow("Promo Messages", &hiveHidePromoMessages));
+        rows.push_back(checkRow("Unused Unlocks", &hiveHideUnusedUnlocks));
+        rows.push_back(checkRow("Player Joined", &hiveHidePlayerJoined));
+        rows.push_back(checkRow("Unranked Chat", &hiveHideUnrankedPlayerMessages));
+        rows.push_back(checkRow("Hive Plus Chat", &hiveHideHivePlusMessages));
+        rows.push_back(checkRow("No Teaming", &hiveHideNoTeaming));
+        rows.push_back(checkRow("Show Connection Msgs", &hiveShowConnectionMessages));
+        rows.push_back(dividerRow("Social"));
+        rows.push_back(checkRow("Auto Accept Friends", &hiveAutoAcceptFriend));
+        rows.push_back(checkRow("Auto Accept Party", &hiveAutoAcceptParty));
+        rows.push_back(dividerRow("Custom Server"));
+        rows.push_back(checkRow("Copy Join Code", &hiveCopyCustomServerCode));
+        rows.push_back(checkRow("Include /cs Command", &hiveCopyCustomServerCodeCommand));
+    } else if (f->name == "Hive Maps") {
+        rows.push_back(dividerRow("Hive Map Data"));
+        rows.push_back(buttonRow("Game: " + gameLabel(hiveMapsGame)));
+        rows.push_back(dividerRow(mapStatusShort(hiveMapsGame)));
+        auto variants = client::hive::variantsForGame(hiveMapsGame);
+        rows.push_back(dividerRow("Variants: " + std::to_string(variants.size())));
+        rows.push_back(buttonRow("Refresh Maps"));
+        rows.push_back(buttonRow("Clear Hive Map Cache"));
     }
     rows.push_back(dividerRow("Bind"));
     rows.push_back(bindRow());
     rows.push_back(dividerRow("Active"));
     rows.push_back(checkRow("Enabled", &f->on));
+    int maxRows = moduleMaxRows();
+    scroll      = std::clamp(scroll, 0, std::max(0, static_cast<int>(rows.size()) - maxRows));
     return rows;
 }
 
@@ -542,13 +909,26 @@ void mainClick(float mx, float my, bool right) {
             if (!matches(f)) continue;
             if (mx >= p.x && mx < p.x + PW && my >= y && my < y + H) {
                 if (right) {
-                    selected    = &f;
-                    picking     = 0;
-                    scroll      = 0;
+                    selected           = &f;
+                    picking            = 0;
+                    scroll             = 0;
                     searchText.clear();
-                    waitingBind = false;
+                    waitingBind        = false;
+                    waitingRequeueBind = false;
+                    if (f.name == "Hive Utils") {
+                        client::hive::refreshMapsAsync(hiveVoteGame, false);
+                        client::hive::refreshMapsAsync(hiveAvoidGame, false);
+                    } else if (f.name == "Hive Maps") {
+                        client::hive::refreshMapsAsync(hiveMapsGame, false);
+                    }
                 } else {
                     f.on = !f.on;
+                    if (f.on && f.name == "Hive Utils") {
+                        client::hive::refreshMapsAsync(hiveVoteGame, false);
+                        client::hive::refreshMapsAsync(hiveAvoidGame, false);
+                    } else if (f.on && f.name == "Hive Maps") {
+                        client::hive::refreshMapsAsync(hiveMapsGame, false);
+                    }
                 }
                 return;
             }
@@ -563,16 +943,23 @@ void moduleClick(float mx, float my) {
     if (mx < WX || mx >= WX + WW || my < WY) return;
     if (my < WY + H) {
         if (mx >= WX + WW - 22.0f) { // close button
-            selected    = nullptr;
-            picking     = 0;
-            scroll      = 0;
+            selected           = nullptr;
+            picking            = 0;
+            scroll             = 0;
             searchText.clear();
-            waitingBind = false;
+            waitingBind        = false;
+            waitingRequeueBind = false;
         }
         return;
     }
     auto rows = buildRows(selected);
     int  idx  = static_cast<int>((my - (WY + H)) / H);
+    if (picking == 0) {
+        int maxRows = moduleMaxRows();
+        int first   = std::clamp(scroll, 0, std::max(0, static_cast<int>(rows.size()) - maxRows));
+        if (idx >= maxRows) return;
+        idx += first;
+    }
     if (idx < 0 || idx >= static_cast<int>(rows.size())) return;
     Row const& r = rows[idx];
     switch (r.kind) {
@@ -600,6 +987,9 @@ void moduleClick(float mx, float my) {
     case Kind::Bind:
         waitingBind = true;
         break;
+    case Kind::RequeueBind:
+        waitingRequeueBind = true;
+        break;
     case Kind::Button:
         if (r.text == "Select Storage Blocks") {
             picking = 1;
@@ -609,6 +999,41 @@ void moduleClick(float mx, float my) {
             picking = 2;
             scroll  = 0;
             searchText.clear();
+        } else if (r.text == "Select Preferred Maps") {
+            picking = 3;
+            scroll  = 0;
+            searchText.clear();
+        } else if (r.text == "Select Avoided Maps") {
+            picking = 4;
+            scroll  = 0;
+            searchText.clear();
+        } else if (r.text == "Requeue Now") {
+            client::hiveutils::requeueNow();
+        } else if (r.text == "Refresh Hive Maps") {
+            client::hive::refreshMapsAsync(hiveVoteGame, true);
+            client::hive::refreshMapsAsync(hiveAvoidGame, true);
+        } else if (r.text == "Refresh Maps") {
+            client::hive::refreshMapsAsync(hiveMapsGame, true);
+        } else if (r.text == "Clear Hive Map Cache") {
+            client::hive::clearMapCache();
+            client::hive::refreshMapsAsync(hiveVoteGame, true);
+            client::hive::refreshMapsAsync(hiveAvoidGame, true);
+            client::hive::refreshMapsAsync(hiveMapsGame, true);
+        } else if (r.text.starts_with("Vote Game: ")) {
+            hiveVoteGame    = nextGameId(hiveVoteGame);
+            hiveVoteVariant = "REGULAR";
+            client::hive::refreshMapsAsync(hiveVoteGame, false);
+        } else if (r.text.starts_with("Vote Variant: ")) {
+            hiveVoteVariant = nextVariant(hiveVoteGame, hiveVoteVariant);
+        } else if (r.text.starts_with("Avoid Game: ")) {
+            hiveAvoidGame    = nextGameId(hiveAvoidGame);
+            hiveAvoidVariant = "REGULAR";
+            client::hive::refreshMapsAsync(hiveAvoidGame, false);
+        } else if (r.text.starts_with("Avoid Variant: ")) {
+            hiveAvoidVariant = nextVariant(hiveAvoidGame, hiveAvoidVariant);
+        } else if (r.text.starts_with("Game: ")) {
+            hiveMapsGame = nextGameId(hiveMapsGame);
+            client::hive::refreshMapsAsync(hiveMapsGame, false);
         }
         break;
     case Kind::AllNone:
@@ -622,6 +1047,25 @@ void moduleClick(float mx, float my) {
             } else {
                 killAuraMobs.clear();
             }
+        } else if (picking == 3 || picking == 4) {
+            bool avoid = picking == 4;
+            std::string key = mapRuleKeyFor(avoid);
+            std::lock_guard lock(hivePrefsMutex);
+            if (mx < WX + WW * 0.5f) {
+                std::string game    = avoid ? hiveAvoidGame : hiveVoteGame;
+                std::string variant = avoid ? hiveAvoidVariant : hiveVoteVariant;
+                auto&       prefs   = avoid ? hiveAvoidPreferences : hiveVotePreferences;
+                auto&       list    = prefs[key];
+                for (auto const& map : client::hive::mapsForVariant(game, variant)) {
+                    bool exists = false;
+                    for (auto const& saved : list)
+                        if (lower(saved) == lower(map.name)) exists = true;
+                    if (!exists) list.push_back(map.name);
+                }
+            } else {
+                if (avoid) hiveAvoidPreferences.erase(key);
+                else hiveVotePreferences.erase(key);
+            }
         }
         break;
     case Kind::Block:
@@ -629,6 +1073,9 @@ void moduleClick(float mx, float my) {
         break;
     case Kind::Mob:
         if (!killAuraMobs.erase(r.key)) killAuraMobs.insert(r.key);
+        break;
+    case Kind::MapRow:
+        toggleMap(picking == 4, r.key);
         break;
     case Kind::Category: {
         bool all = true;
@@ -645,9 +1092,10 @@ void moduleClick(float mx, float my) {
         break;
     }
     case Kind::Back:
-        picking = 0;
-        scroll  = 0;
+        picking            = 0;
+        scroll             = 0;
         searchText.clear();
+        waitingRequeueBind = false;
         break;
     case Kind::Search:
     case Kind::Divider:
@@ -760,6 +1208,20 @@ void drawRow(MinecraftUIRenderContext& ctx, Font& font, Row const& r, float y) {
         bar(ctx, WX + WW - 20.0f, y + 2.0f, H - 4.0f, H - 4.0f, black);
         if (killAuraMobs.count(r.key) > 0) bar(ctx, WX + WW - 18.0f, y + 4.0f, H - 8.0f, H - 8.0f, purple);
         break;
+    case Kind::MapRow:
+        bar(ctx, WX, y, WW, H, dark);
+        text(ctx, font, WX + 10.0f, y, WW - 34.0f, r.text, white, ui::TextAlignment::Left);
+        bar(ctx, WX + WW - 20.0f, y + 2.0f, H - 4.0f, H - 4.0f, black);
+        if (isMapSelected(picking == 4, r.key)) bar(ctx, WX + WW - 18.0f, y + 4.0f, H - 8.0f, H - 8.0f, purple);
+        break;
+    case Kind::RequeueBind:
+        bar(ctx, WX, y, WW, H, dark);
+        text(
+            ctx, font, WX + 8.0f, y, WW - 16.0f,
+            "Requeue Key: " + (waitingRequeueBind ? std::string("press a key...") : keyName(hiveRequeueKeybind)),
+            white, ui::TextAlignment::Left
+        );
+        break;
     case Kind::Category: {
         bar(ctx, WX, y, WW, H, purpleDark);
         text(ctx, font, WX + 10.0f, y, WW - 40.0f, r.text, white, ui::TextAlignment::Left);
@@ -806,14 +1268,21 @@ void drawMain(MinecraftUIRenderContext& ctx, Font& font) {
 
 void drawModule(MinecraftUIRenderContext& ctx, Font& font) {
     windowLayout();
-    auto  rows  = buildRows(selected);
-    float total = (1.0f + static_cast<float>(rows.size())) * H;
+    auto   rows  = buildRows(selected);
+    size_t first = 0;
+    size_t count = rows.size();
+    if (picking == 0) {
+        int maxRows = moduleMaxRows();
+        first = static_cast<size_t>(std::clamp(scroll, 0, std::max(0, static_cast<int>(rows.size()) - maxRows)));
+        count = std::min(rows.size() - first, static_cast<size_t>(maxRows));
+    }
+    float total = (1.0f + static_cast<float>(count)) * H;
     bar(ctx, WX, WY, WW, total, mce::Color(0.07f, 0.07f, 0.09f, 0.95f));
     bar(ctx, WX, WY, WW, H, purple);
     text(ctx, font, WX, WY, WW - 20.0f, selected->name, white, ui::TextAlignment::Center);
     text(ctx, font, WX + WW - 20.0f, WY, 16.0f, "X", white, ui::TextAlignment::Center);
-    for (size_t i = 0; i < rows.size(); i++)
-        drawRow(ctx, font, rows[i], WY + (1.0f + static_cast<float>(i)) * H);
+    for (size_t i = 0; i < count; i++)
+        drawRow(ctx, font, rows[first + i], WY + (1.0f + static_cast<float>(i)) * H);
 }
 
 void drawGui(MinecraftUIRenderContext& ctx, Font& font) {
@@ -826,6 +1295,16 @@ void drawGui(MinecraftUIRenderContext& ctx, Font& font) {
 Font* getFont(MinecraftUIRenderContext& ctx) { return ctx.mDebugTextFontHandle->mDefaultFont.get(); }
 
 } // namespace
+
+std::map<std::string, std::vector<std::string>> hiveVotePreferencesSnapshot() {
+    std::lock_guard lock(hivePrefsMutex);
+    return hiveVotePreferences;
+}
+
+std::map<std::string, std::vector<std::string>> hiveAvoidPreferencesSnapshot() {
+    std::lock_guard lock(hivePrefsMutex);
+    return hiveAvoidPreferences;
+}
 
 bool featureOn(std::string const& name) { return isOn(name); }
 
@@ -843,6 +1322,11 @@ void registerClickGui() {
     registerKillAura();
     registerElytraFly();
     registerAutoSprint();
+    registerFly();
+    registerSpeed();
+    registerHiveUtils();
+    registerNoDisconnect();
+    registerForceGlobalRp();
 
     auto& bus = ll::event::EventBus::getInstance();
 
@@ -851,7 +1335,7 @@ void registerClickGui() {
         int  key  = ev.keyCode();
         bool down = ev.isDown();
 
-        if (down && key == 0x2D && !waitingBind) { // Insert
+        if (down && key == 0x2D && !waitingBind && !waitingRequeueBind) { // Insert
             if (!menuOpen) {
                 if (currentScreen != "hud_screen") return;
                 auto ci = ll::service::getClientInstance();
@@ -880,6 +1364,7 @@ void registerClickGui() {
 
         if (!menuOpen) {
             if (down && currentScreen == "hud_screen") {
+                if (hiveRequeueKeybind && hiveRequeueKeybind == key) client::hiveutils::requeueNow();
                 for (auto& p : panels)
                     for (auto& f : p.features)
                         if (f.bind && f.bind == key) f.on = !f.on;
@@ -891,14 +1376,18 @@ void registerClickGui() {
             if (waitingBind) {
                 if (selected) selected->bind = (key == 0x1B || key == 0x08) ? 0 : key;
                 waitingBind = false;
+            } else if (waitingRequeueBind) {
+                hiveRequeueKeybind = (key == 0x1B || key == 0x08) ? 0 : key;
+                waitingRequeueBind = false;
             } else if (key == 0x1B) { // Escape
                 if (picking != 0) {
                     picking = 0;
                     scroll  = 0;
                     searchText.clear();
                 } else if (selected) {
-                    selected    = nullptr;
-                    waitingBind = false;
+                    selected           = nullptr;
+                    waitingBind        = false;
+                    waitingRequeueBind = false;
                 } else {
                     closeMenu();
                 }
@@ -968,7 +1457,7 @@ void registerClickGui() {
             return;
         }
         if (id == 4) { // wheel
-            if (selected && picking != 0) scroll += (data > 0 ? -3 : 3);
+            if (selected) scroll += data > 0 ? (picking != 0 ? -3 : -2) : (picking != 0 ? 3 : 2);
             ev.cancel();
             return;
         }

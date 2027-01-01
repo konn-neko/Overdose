@@ -49,6 +49,7 @@ target("Overdose") -- The mod name.
             {tools = {"clang_cl"}}
         )
         set_toolchains("clang-cl")
+        add_syslinks("winhttp", "user32")
     end
     add_packages("levilamina")
     set_kind("shared")

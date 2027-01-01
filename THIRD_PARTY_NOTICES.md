@@ -20,8 +20,12 @@ is distributed under GPL-3.0. The full license text is in `LICENSE`.
 - Project: BedrockTools — https://github.com/QYCottage/BedrockTools
 - License: MIT License
 - Copyright (c) 2026 RadiantByte
-- Use here: the Auto Sprint input approach in `src/mod/AutoSprint.cpp` and the
-  Fullbright gamma idea in `src/mod/Fullbright.cpp` are adapted from BedrockTools.
+- Use here: the Auto Sprint input approach in `src/mod/AutoSprint.cpp`, the Fullbright
+  gamma idea in `src/mod/Fullbright.cpp`, and the Hive Utils, Hive Maps, No Disconnect and
+  Force Global Resource Pack modules (`src/mod/HiveUtils.cpp`, `src/mod/HiveMaps.h/.cpp`,
+  `src/mod/NoDisconnect.cpp`, `src/mod/ForceGlobalRp.cpp`) are adapted from BedrockTools'
+  `src/modules/misc/` modules. Hive map data comes from the public Hive API
+  (`api.playhive.com`), with BedrockTools' bundled BedWars seed list.
 
 MIT License text:
 
