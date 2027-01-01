@@ -137,11 +137,21 @@ Not checked:
   above: launch Bedrock 1.26.60 with LeviLamina 26.60.14 and the built mod, then test
   the menu and each module.
 
+## Release 1.0.0 (2027-01-01)
+
+- The head of `main` is tagged `v1.0.0` and pushed to GitHub.
+- GitHub release: https://github.com/konn-neko/Overdose/releases/tag/v1.0.0 with the
+  asset `Overdose-1.0.0.zip` (the `Overdose` folder: `Overdose.dll` and
+  `manifest.json`).
+- The mod packer reads the version from the newest tag, so the rebuild at `v1.0.0`
+  writes `"version": "1.0.0"` into `manifest.json`. No source file changed since the
+  v0.1.0 build; the DLL still has the same size.
+- The mod has still not been run in Minecraft.
+
 ## Repository
 
-- GitHub: https://github.com/konn-neko/Overdose (private; change visibility with
-  `gh repo edit konn-neko/Overdose --visibility public` if wanted).
-- Branch `main`, tag `v0.1.0` on the head of `main`. The mod packer reads the version
-  from this tag.
+- GitHub: https://github.com/konn-neko/Overdose (public).
+- Branch `main`; tags `v0.1.0` (old head) and `v1.0.0` (current head). The mod packer
+  reads the version from the newest tag.
 - The first three commits stage the files by area; only the tagged commit is a
   complete source tree. Do not bisect or build the earlier commits.
