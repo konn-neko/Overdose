@@ -98,14 +98,14 @@ xmake f -c -y -p windows -a x64 -m release --target_type=client
 xmake -y
 ```
 
-The mod packer takes the mod version from Git. The repository has the tag `v1.1.2` on
-the head of `main`. Tag new releases the same way (`git tag v1.1.3`). If you
+The mod packer takes the mod version from Git. The repository has the tag `v1.1.3` on
+the head of `main`. Tag new releases the same way (`git tag v1.1.4`). If you
 got the code as a ZIP file with no `.git` folder, run `git init`, `git add .`,
-`git commit -m "Initial commit"` and `git tag v1.1.2` first.
+`git commit -m "Initial commit"` and `git tag v1.1.3` first.
 
 The build creates `bin\Overdose` with `Overdose.dll` and `manifest.json`.
 
-To install: download `Overdose-1.1.2.zip` from
+To install: download `Overdose-1.1.3.zip` from
 https://github.com/konn-neko/Overdose/releases, or build the mod yourself. Close
 Minecraft, copy the whole `Overdose` folder (from the ZIP, or your `bin\Overdose`
 folder) into your LeviLauncher instance's `mods` folder (for example
@@ -144,11 +144,13 @@ src/mod/
 
 - The Hive modules are for The Hive (`playhive.com`). There is no general server
   guard; remove the mod from any instance you use on other servers.
-- On Windows (2027-01-01) the mod builds with xmake and clang-cl (LLVM) against
-  LeviLamina 26.60.14: a clean `xmake -r -y` finishes with no compile errors and writes
-  `bin\Overdose\Overdose.dll`. It has **not been run in Minecraft** yet, so the menu,
-  text drawing (`ClickGui.cpp`) and all modules are untested in game. See `HISTORY.md`
-  for the build details and the first steps in game.
+- On Windows (2027-01-02) the mod builds with xmake and clang-cl (LLVM) against
+  LeviLamina 26.60.14: a clean `xmake -r -y` finishes with no compile errors, no
+  warnings, and writes `bin\Overdose\Overdose.dll`. The mod has been run in Minecraft;
+  the first test showed that **Insert did not open the menu**. Version 1.1.3 fixes the
+  HUD screen check, but the fixed menu, text drawing (`ClickGui.cpp`) and all modules
+  are still untested in game. See `HISTORY.md` for the build details and the first
+  steps in game.
 - Hive Utils and Hive Maps follow the Hive message formats and map API used by
   BedrockTools. If Hive changes those messages or the map API, check `HiveUtils.cpp` and
   `HiveMaps.cpp` first.
@@ -165,6 +167,10 @@ src/mod/
   runtime hook problem can be seen there. Hive Utils installs its packet hooks as soon
   as the network handler is captured, and logs a warning if they are still not
   installed 5 seconds after a player is in a world.
+- Each of the other module hooks logs one info line when it installs, or one warning
+  when it fails (Fullbright logs its first failure and its success once). The menu
+  logs "Overdose: menu opened", an ignored Insert with the current screen name, and a
+  warning if the menu font is missing.
 - Fly and Speed change the local player's movement delta in `Player::normalTick`; they
   have not been tested in game.
 - Freecam and Container ESP both hook `LevelRendererPlayer::setupCamera`; if a game

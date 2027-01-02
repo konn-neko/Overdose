@@ -296,10 +296,51 @@ Resource Pack**.
 - The rebuild at `v1.1.2` writes `"version": "1.1.2"` into `manifest.json`.
 - The mod has still not been run in Minecraft.
 
+## Hook logs and clean build (2027-01-02)
+
+- The hooks of Auto Tool, Auto Sprint, Container ESP, Elytra Fly, Fly, Speed, Freecam
+  and Force Global RP now log their result in `latest.log`: an info line when the
+  hook installs, or a warning with the module name when it fails. Fullbright logs its
+  first failed retry and its success once. Hive Utils and No Disconnect already
+  logged their hook results and did not change. Module behavior did not change.
+- The `unused variable '_AutoHookCount'` build warnings from LeviLamina's
+  `LL_TYPE_INSTANCE_HOOK` macro are gone: all 9 manual hooks in 8 files now sit
+  between `#pragma clang diagnostic push` and `pop`, with only `-Wunused-variable`
+  ignored there, so no behavior changed.
+- `xmake -r -y` finishes with `build ok` and 0 warnings (exit code 0).
+- Commits: `f47387d` (hook logs), `fdcb88b` (warnings).
+
+## Insert menu fix (2027-01-02)
+
+- First game report: **Insert does not open the menu**.
+- Cause: `ClickGui.cpp` saved the name of the last `AfterUIRenderEvent` view in
+  `currentScreen` and accepted Insert only when it was `"hud_screen"`. During play
+  Minecraft draws four screens each frame (crosshair, HUD, debug, toast), so the last
+  one overwrote the value and Insert did nothing. `onHudScreen()` had the same fault,
+  which also blocked the module key listeners and the G test key.
+- Fix: the HUD check now asks the client for its top screen name
+  (`IClientInstance::getScreenName()`), and the menu draws only on the HUD screen,
+  found by its `*.hud_screen` visual tree root. `currentScreen` was removed.
+- New log lines: `Overdose: menu opened`, `Overdose: Insert ignored; current screen
+  is '...'`, and a one-time warning if the menu font is missing.
+- `xmake -r -y` finished with `build ok` and 0 warnings. The fix has not been checked
+  in game yet. Commit: `e65b30c`.
+
+## Release 1.1.3 (2027-01-02)
+
+- Version 1.1.3 is a patch bump from 1.1.2: it fixes the Insert menu check, logs the
+  result of each module hook, and removes the build warnings. It adds no new modules.
+- The head of `main` is tagged `v1.1.3` and pushed to GitHub.
+- GitHub release: https://github.com/konn-neko/Overdose/releases/tag/v1.1.3 with the
+  asset `Overdose-1.1.3.zip` (the `Overdose` folder: `Overdose.dll` and
+  `manifest.json` version `1.1.3`), plus `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+- The rebuild at `v1.1.3` writes `"version": "1.1.3"` into `manifest.json`.
+- The menu fix has not been checked in game yet.
+
 ## Repository
 
 - GitHub: https://github.com/konn-neko/Overdose (public).
-- Branch `main`; tags `v0.1.0` (old head), `v1.0.0`, `v1.1.0`, `v1.1.1` and `v1.1.2` (current head). The
-  mod packer reads the version from the newest tag.
+- Branch `main`; tags `v0.1.0` (old head), `v1.0.0`, `v1.1.0`, `v1.1.1`, `v1.1.2` and `v1.1.3`
+  (current head). The mod packer reads the version from the newest tag.
 - The first three commits stage the files by area; only the tagged commit is a
   complete source tree. Do not bisect or build the earlier commits.
