@@ -9,6 +9,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "mc/client/gui/FontHandle.h"
 #include "mc/client/gui/GuiData.h"
 #include "mc/client/gui/TextAlignment.h"
+#include "mc/client/gui/controls/VisualTree.h"
 #include "mc/client/gui/TextMeasureData.h"
 #include "mc/client/gui/screens/ScreenView.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -34,6 +36,7 @@
 #include "mc/deps/input/RectangleArea.h"
 #include "mod/ClickGui.h"
 #include "mod/HiveMaps.h"
+#include "mod/Overdose.h"
 
 namespace client::gui {
 namespace {
@@ -80,7 +83,6 @@ bool        menuOpen = false;
 float       mouseX = 0.0f, mouseY = 0.0f;
 float       screenW = 0.0f, screenH = 0.0f;
 bool        leftDown = false;
-std::string currentScreen;
 
 int   dragPanel = -1;
 float dragOffX = 0.0f, dragOffY = 0.0f;
@@ -167,6 +169,28 @@ Feature* findFeature(std::string const& name) {
 bool isOn(std::string const& name) {
     Feature* f = findFeature(name);
     return f && f->on;
+}
+
+// During play the game draws four ScreenView objects each frame: crosshair,
+// HUD, debug and toast. Only the HUD view has a visual tree rooted at
+// "hud_screen" (the root control name is "<namespace>.hud_screen").
+bool isHudRootName(std::string_view name) {
+    return name == "hud_screen" || name.ends_with(".hud_screen");
+}
+
+bool isHudView(ScreenView const& view) {
+    auto const& tree = view.mVisualTree.get();
+    if (!tree) return false;
+    return isHudRootName(tree->mRootControlName.get());
+}
+
+// The screen stack name is "hud_screen" only while the HUD is the top screen,
+// so chat, containers and menus make this false.
+bool clientOnHud() {
+    auto ci = ll::service::getClientInstance();
+    if (!ci) return false;
+    std::string name = ci->getScreenName();
+    return name.starts_with("hud_screen") || isHudRootName(name);
 }
 
 bool matches(Feature const& f) {
@@ -1310,7 +1334,7 @@ bool featureOn(std::string const& name) { return isOn(name); }
 
 bool menuShowing() { return menuOpen; }
 
-bool onHudScreen() { return currentScreen == "hud_screen"; }
+bool onHudScreen() { return clientOnHud(); }
 
 void registerClickGui() {
     loadSettings();
@@ -1337,9 +1361,14 @@ void registerClickGui() {
 
         if (down && key == 0x2D && !waitingBind && !waitingRequeueBind) { // Insert
             if (!menuOpen) {
-                if (currentScreen != "hud_screen") return;
                 auto ci = ll::service::getClientInstance();
                 if (!ci) return;
+                if (!clientOnHud()) {
+                    overdose::Overdose::getInstance().getSelf().getLogger().info(
+                        "Overdose: Insert ignored; current screen is '{}'", ci->getScreenName()
+                    );
+                    return;
+                }
                 screenW = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x;
                 screenH = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y;
                 if (screenW <= 0.0f || screenH <= 0.0f) return;
@@ -1355,6 +1384,7 @@ void registerClickGui() {
                 leftDown   = false;
                 menuOpen   = true;
                 searchText.clear();
+                overdose::Overdose::getInstance().getSelf().getLogger().info("Overdose: menu opened");
             } else {
                 closeMenu();
             }
@@ -1363,7 +1393,7 @@ void registerClickGui() {
         }
 
         if (!menuOpen) {
-            if (down && currentScreen == "hud_screen") {
+            if (down && clientOnHud()) {
                 if (hiveRequeueKeybind && hiveRequeueKeybind == key) client::hiveutils::requeueNow();
                 for (auto& p : panels)
                     for (auto& f : p.features)
@@ -1464,18 +1494,25 @@ void registerClickGui() {
         ev.cancel();
     });
 
-    // Drawing on the HUD screen. Also remembers which screen is open, so
-    // keybinds and Insert do not fire while chat or another screen is open.
+    // Draw the menu over the HUD view only.
     bus.emplaceListener<ll::event::AfterUIRenderEvent>([](ll::event::AfterUIRenderEvent& ev) {
-        currentScreen = ev.screenView().getScreenName();
-        if (currentScreen != "hud_screen" || !menuOpen) return;
+        if (!menuOpen || !isHudView(ev.screenView())) return;
         auto ci = ll::service::getClientInstance();
         if (!ci) return;
         screenW = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->x;
         screenH = ci->getGuiData()->mScreenSizeData->clientUIScreenSize->y;
         auto& ctx  = ev.uiRenderContext();
         Font* font = getFont(ctx);
-        if (!font) return;
+        if (!font) {
+            static bool loggedNoFont = false;
+            if (!loggedNoFont) {
+                loggedNoFont = true;
+                overdose::Overdose::getInstance().getSelf().getLogger().warn(
+                    "Overdose: menu font is not available; menu cannot draw"
+                );
+            }
+            return;
+        }
         drawGui(ctx, *font);
         ctx.flushText(0.0f, std::nullopt);
         // White arrow pointer with a black edge.
