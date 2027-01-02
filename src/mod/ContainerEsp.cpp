@@ -66,6 +66,10 @@ bool colourOf(std::string const& full, Found& f) {
     return set(0.6f, 0.45f, 0.6f); // undyed
 }
 
+// LL_TYPE_INSTANCE_HOOK declares _AutoHookCount, used only by auto-register
+// hooks. Manual hooks do not use it, so hide the unused-variable warning here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
 LL_TYPE_INSTANCE_HOOK(
     EspCameraHook,
     ll::memory::HookPriority::High,
@@ -83,6 +87,7 @@ LL_TYPE_INSTANCE_HOOK(
     camX = pos.x, camY = pos.y, camZ = pos.z;
     ready = true;
 }
+#pragma clang diagnostic pop
 } // namespace
 
 #include "mod/Highlight.inl"

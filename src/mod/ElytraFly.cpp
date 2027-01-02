@@ -17,6 +17,10 @@ bool eForward = false, eUp = false, eDown = false;
 
 // Hooked on Player, so both the client copy and the hidden single-player server
 // copy of the player get the same movement.
+// LL_TYPE_INSTANCE_HOOK declares _AutoHookCount, used only by auto-register
+// hooks. Manual hooks do not use it, so hide the unused-variable warning here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
 LL_TYPE_INSTANCE_HOOK(
     ElytraHook,
     ll::memory::HookPriority::Normal,
@@ -38,6 +42,7 @@ LL_TYPE_INSTANCE_HOOK(
     if (eUp) move.y += 0.5f;
     if (eDown) move.y -= 0.5f;
 }
+#pragma clang diagnostic pop
 } // namespace
 
 void registerElytraFly() {

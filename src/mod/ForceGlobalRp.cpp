@@ -12,6 +12,10 @@
 
 namespace {
 
+// LL_TYPE_INSTANCE_HOOK declares _AutoHookCount, used only by auto-register
+// hooks. Manual hooks do not use it, so hide the unused-variable warning here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
 LL_TYPE_INSTANCE_HOOK(
     ForceGlobalRpInfoHook,
     ll::memory::HookPriority::Normal,
@@ -54,6 +58,7 @@ LL_TYPE_INSTANCE_HOOK(
     }
     origin(source, packet);
 }
+#pragma clang diagnostic pop
 
 } // namespace
 

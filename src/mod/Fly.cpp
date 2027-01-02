@@ -21,6 +21,10 @@ bool flyActive() {
     return client::gui::featureOn("Fly") && !client::gui::featureOn("Freecam") && !client::gui::menuShowing();
 }
 
+// LL_TYPE_INSTANCE_HOOK declares _AutoHookCount, used only by auto-register
+// hooks. Manual hooks do not use it, so hide the unused-variable warning here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
 LL_TYPE_INSTANCE_HOOK(
     FlyHook,
     ll::memory::HookPriority::Normal,
@@ -56,6 +60,7 @@ LL_TYPE_INSTANCE_HOOK(
     move.y     = y * flySpeed + 0.08f; // also cancels gravity
     move.z     = z * flySpeed;
 }
+#pragma clang diagnostic pop
 } // namespace
 
 void registerFly() {

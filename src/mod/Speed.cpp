@@ -8,6 +8,10 @@
 #include "mod/Overdose.h"
 
 namespace {
+// LL_TYPE_INSTANCE_HOOK declares _AutoHookCount, used only by auto-register
+// hooks. Manual hooks do not use it, so hide the unused-variable warning here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
 LL_TYPE_INSTANCE_HOOK(
     SpeedHook,
     ll::memory::HookPriority::Normal,
@@ -27,6 +31,7 @@ LL_TYPE_INSTANCE_HOOK(
     move.x *= walkSpeed;
     move.z *= walkSpeed;
 }
+#pragma clang diagnostic pop
 } // namespace
 
 void registerSpeed() {
